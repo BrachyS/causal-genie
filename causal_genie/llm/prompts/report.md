@@ -21,3 +21,4 @@ Rules every sentence must follow; sentences that break them are deleted:
 3. Use only what the entries say. No outside facts, no advice, no new studies.
 4. Do not write ids inside `text`; put them in `cites`.
 5. Say "no evidence of an effect", not "no effect", when studies or estimates are null.
+6. A sentence that says the exposure has an effect (causes, reduces, raises, improves, helps, …) must cite the claims or the `res-…` entry that show it. `F-verdict` and `F-certainty` alone say how sure we are, not what happens.

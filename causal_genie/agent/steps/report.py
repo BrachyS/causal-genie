@@ -26,6 +26,16 @@ log = logging.getLogger(__name__)
 SUMMARY_WORDS = 120
 FINDINGS = "What the research and analysis found"  # the summary's heading
 NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# Words that claim an effect. A sentence using one must cite a checked claim or a result,
+# not only run facts (`F-…`): the verdict and certainty say how sure we are, not what happens.
+CAUSAL_WORD = re.compile(
+    r"\b(?:caus(?:e|es|ed|ing)|reduc(?:e|es|ed|ing)|prevent(?:s|ed|ing)?"
+    r"|increas(?:e|es|ed|ing)|rais(?:e|es|ed|ing)|lower(?:s|ed|ing)?|improv(?:e|es|ed|ing)"
+    r"|help(?:s|ed|ing)?|protect(?:s|ed|ing)?|leads? to|led to|makes?|made)\b",
+    re.IGNORECASE,
+)
+# A sentence with one of these doesn't claim the effect: it denies it, asks it or contrasts it.
+NOT_A_CLAIM = re.compile(r"\b(?:not|no|never|cannot|whether|unclear|rather than)\b|n't\b", re.I)
 
 VERDICT_LABELS: dict[Verdict, str] = {
     "estimated": "✅ Estimated from data",
@@ -449,6 +459,15 @@ def sentence_problem(s: Sentence, entries: dict[str, str], free: set[float]) -> 
         return "cites nothing; every sentence must cite a ledger entry"
     if unknown := [c for c in s.cites if c not in entries]:
         return f"cites ids not in the ledger: {', '.join(unknown)}"
+    if (
+        CAUSAL_WORD.search(s.text)
+        and not NOT_A_CLAIM.search(s.text)
+        and all(c.startswith("F-") for c in s.cites)
+    ):
+        return (
+            "causal claim backed only by run facts; cite the checked claims or the result "
+            "that show the effect, or say what the verdict means without claiming an effect"
+        )
     text = s.text
     for c in s.cites:
         text = text.replace(c, "")
