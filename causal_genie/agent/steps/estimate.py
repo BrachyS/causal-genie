@@ -2,11 +2,17 @@
 
 The `Result` id is a hash of the inputs (data checksum, columns, cutoff or adjustment set,
 scale): the same data and choices always give the same id, and any change gives a new one.
+Each result also records how it was made (code commit, package lock, the exact tool call and
+a plain sentence), so a reader can trace and rerun the number; these never change the id.
 """
 
 import hashlib
 import json
+import logging
+import subprocess
+from functools import cache
 from importlib.metadata import version
+from pathlib import Path
 from typing import Literal
 
 import pandas as pd
@@ -14,6 +20,38 @@ import pandas as pd
 from causal_genie.agent.state import Result
 from causal_genie.log import log_step
 from causal_genie.tools.stats import backdoor_effect, rct_effect
+
+log = logging.getLogger(__name__)
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+@cache
+def git_sha() -> str | None:
+    """The checkout's commit, with "-dirty" if it had local changes; None outside a git
+    checkout (e.g. an installed package), which is logged."""
+    try:
+        out = subprocess.run(
+            ["git", "describe", "--always", "--dirty", "--abbrev=40", "--exclude=*"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (FileNotFoundError, subprocess.CalledProcessError) as e:
+        log.warning("no git commit recorded on results: %s", e)
+        return None
+    return out.stdout.strip()
+
+
+@cache
+def lock_hash() -> str | None:
+    """sha256 of uv.lock, which pins every package version; None if it isn't there."""
+    lock = REPO / "uv.lock"
+    if not lock.exists():
+        log.warning("no uv.lock at %s; no lock hash recorded on results", lock)
+        return None
+    return hashlib.sha256(lock.read_bytes()).hexdigest()
 
 
 def estimate_rct(
@@ -45,11 +83,24 @@ def estimate_rct(
             "mapped_from": mapped_from,
         }
         rec["output"] = outputs
-        return result("rct_effect", inputs, outputs)
+        args = {"exposure": exposure, "outcome": outcome, "scale": scale}
+        n_missing = len(table) - len(data)
+        how = (
+            f"{scale.replace('_', ' ').capitalize()} between {outputs['n_treated']} treated "
+            f"and {outputs['n_control']} control rows, analyzed as assigned, with a "
+            f"{outputs['level']:.0%} {outputs['method']} interval; {rows(n_missing)} missing "
+            "the exposure or outcome left out."
+        )
+        return result("rct_effect", inputs, outputs, args, how)
 
 
-def result(tool: str, inputs: dict, outputs: dict) -> Result:
-    """A `Result` whose id is a hash of the inputs, so the same choices give the same id."""
+def rows(n: int) -> str:
+    return f"{n} row" if n == 1 else f"{n} rows"
+
+
+def result(tool: str, inputs: dict, outputs: dict, args: dict, how: str) -> Result:
+    """A `Result` whose id is a hash of the inputs, so the same choices give the same id,
+    with how it was made: `args` are the tool's arguments other than the table."""
     inputs_hash = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     return Result(
         id=f"res-{inputs_hash[:8]}",
@@ -57,6 +108,10 @@ def result(tool: str, inputs: dict, outputs: dict) -> Result:
         tool_version=version("causal-genie"),
         inputs_hash=inputs_hash,
         outputs=outputs,
+        git_sha=git_sha(),
+        lock_hash=lock_hash(),
+        call={"function": f"causal_genie.tools.stats.{tool}", "args": args},
+        how=how,
     )
 
 
@@ -102,7 +157,21 @@ def estimate_backdoor(
             "mapped_from": mapped_from,
         }
         rec["output"] = outputs
-        return result("backdoor_effect", inputs, outputs)
+        args = {
+            "exposure": exposure,
+            "outcome": outcome,
+            "covariates": covariates,
+            "scale": scale,
+            "cluster": cluster,
+        }
+        adjusting = f", adjusting for {', '.join(covariates)}" if covariates else ", unadjusted"
+        clustered = f", standard errors clustered by {cluster}" if cluster else ""
+        how = (
+            f"Regression of {outcome} on {exposure}{adjusting} ({outputs['method']}"
+            f"{clustered}), on {rows(len(data))}; "
+            f"{rows(len(table) - len(data))} with a missing value left out."
+        )
+        return result("backdoor_effect", inputs, outputs, args, how)
 
 
 def cluster_column(table: pd.DataFrame, time: str | None) -> str | None:

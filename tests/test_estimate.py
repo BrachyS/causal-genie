@@ -1,3 +1,8 @@
+import hashlib
+import json
+import re
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -33,6 +38,68 @@ def test_same_inputs_give_same_result_id(trial: pd.DataFrame) -> None:
 
     assert run(MAPPED_FROM) == run(MAPPED_FROM)
     assert run(MAPPED_FROM) != run(MAPPED_FROM | {"sore": "pain > 1"})
+
+
+def test_rct_result_records_how_it_was_made(trial: pd.DataFrame) -> None:
+    r = estimate_rct(trial, "sha", "treated", "sore", "risk_difference", MAPPED_FROM)
+
+    assert r.call == {
+        "function": "causal_genie.tools.stats.rct_effect",
+        "args": {"exposure": "treated", "outcome": "sore", "scale": "risk_difference"},
+    }
+    assert r.how is not None
+    assert "Newcombe" in r.how and "3 treated" in r.how and "4 control" in r.how
+    assert "1 row missing" in r.how
+    lock = Path(__file__).parents[1] / "uv.lock"
+    assert r.lock_hash == hashlib.sha256(lock.read_bytes()).hexdigest()
+    assert r.git_sha is not None and re.fullmatch(r"[0-9a-f]{40}(-dirty)?", r.git_sha)
+
+
+def test_provenance_does_not_change_result_ids(trial: pd.DataFrame) -> None:
+    """Saved reports cite results by id; adding provenance must not rename them."""
+    r = estimate_rct(trial, "sha", "treated", "sore", "risk_difference", MAPPED_FROM)
+
+    assert r.id == f"res-{r.inputs_hash[:8]}"
+    assert (
+        r.inputs_hash
+        == hashlib.sha256(
+            json.dumps(
+                {
+                    "data_sha256": "sha",
+                    "exposure": "treated",
+                    "outcome": "sore",
+                    "scale": "risk_difference",
+                    "mapped_from": MAPPED_FROM,
+                },
+                sort_keys=True,
+            ).encode()
+        ).hexdigest()
+    )
+
+
+def test_backdoor_result_records_how_it_was_made() -> None:
+    table = pd.DataFrame(
+        {
+            "x": [1, 1, 0, 0, 1, 0, 1, 0],
+            "y": [3.0, 4, 1, 2, 5, 1, None, 2],
+            "c": [1, 2, 1, 2, 3, 0, 1, 1],
+        }
+    )
+
+    r = estimate_backdoor(table, "sha", "x", "y", ["c"], "mean_difference", [], {"x": "x"})
+
+    assert r.call == {
+        "function": "causal_genie.tools.stats.backdoor_effect",
+        "args": {
+            "exposure": "x",
+            "outcome": "y",
+            "covariates": ["c"],
+            "scale": "mean_difference",
+            "cluster": None,
+        },
+    }
+    assert r.how is not None
+    assert "adjusting for c" in r.how and "HC1" in r.how and "7 rows" in r.how
 
 
 def test_backdoor_result_counts_excluded_rows_and_records_the_set() -> None:

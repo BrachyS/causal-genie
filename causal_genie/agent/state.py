@@ -447,6 +447,11 @@ class Result(Schema):
     tool_version: str
     inputs_hash: str
     outputs: dict
+    # How the number was made (PRD §10 R1); None on results saved before Nov 26.
+    git_sha: str | None = None  # code commit, "-dirty" if the checkout had local changes
+    lock_hash: str | None = None  # sha256 of uv.lock: the exact package versions
+    call: dict | None = None  # {"function": dotted name, "args": everything but the table}
+    how: str | None = None  # one plain sentence, from a harness template, never a model
 
 
 class RouteDecision(Schema):
