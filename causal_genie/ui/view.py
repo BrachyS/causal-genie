@@ -20,13 +20,14 @@ from urllib.parse import quote
 from pydantic import ValidationError
 
 from causal_genie.agent.router import normalize
-from causal_genie.agent.state import RunState, Schema, Sentence, Verdict
+from causal_genie.agent.state import Result, RunState, Schema, Sentence, Verdict
 from causal_genie.agent.steps.report import (
     NUMBER,
     VERDICT_LABELS,
     byline,
     dag_section,
     numbers,
+    reproduce_snippet,
 )
 from causal_genie.llm.client import LLMClient, ModelOutputError
 
@@ -400,6 +401,25 @@ def text_fragment(url: str, quote_text: str) -> str:
     return f"{url}#:~:text={quote(first)}" if first else url
 
 
+def provenance(state: RunState, r: Result) -> str:
+    """How a tool result was made (sentence, code commit, package lock, data checksum) and
+    the snippet that reruns it; empty for results saved before this was recorded. The
+    sentence holds node names a model chose, so it is escaped."""
+    if r.how is None:
+        return ""
+    lines = [f"**How it was made:** {escape(r.how)}", ""]
+    if r.git_sha:
+        lines.append(f"- Code: git `{r.git_sha}`")
+    if r.lock_hash:
+        lines.append(f"- Packages: `uv.lock` sha256 `{r.lock_hash}`")
+    if state.downloads:
+        lines.append(f"- Data: sha256 `{state.downloads[-1].sha256}`")
+    lines.append("")
+    if (snippet := reproduce_snippet(state, r)) is not None:
+        lines += ["Rerun it:", "", "```python", snippet, "```", ""]
+    return "\n".join(lines) + "\n"
+
+
 def sources(state: RunState) -> list[SourceCard]:
     """A card for each study or tool result the prose cites, in citation order: the study's
     cited claims with their verbatim quotes linked to the page, or the tool's name, version
@@ -414,6 +434,7 @@ def sources(state: RunState) -> list[SourceCard]:
             r = results[ref]
             outputs = json.dumps(r.outputs, indent=2, default=str)
             md = f"**Tool `{r.tool}` {r.tool_version}** (inputs hash `{r.inputs_hash}`)\n\n"
+            md += provenance(state, r)
             cards[cite.key] = SourceCard(cite.key, cite.label, md + f"```json\n{outputs}\n```")
             continue
         study, c = studies[cite.key], claims[ref]

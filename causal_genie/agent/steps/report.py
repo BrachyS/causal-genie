@@ -10,9 +10,10 @@ asks once for a rewrite naming the problems, then drops the sentences that still
 
 import logging
 import re
+from pathlib import Path
 
 from causal_genie.agent.certainty import design_tier, evidence_flow
-from causal_genie.agent.state import ReportDraft, RunState, Sentence, Verdict
+from causal_genie.agent.state import ReportDraft, Result, RunState, Sentence, Verdict
 from causal_genie.agent.verdict import (
     cited_paths,
     common_causes,
@@ -229,7 +230,54 @@ def estimate_section(state: RunState) -> list[str]:
     lines += ["", f"In the data: {mapped}"]
     if r.get("rows_excluded_missing"):
         lines += ["", f"{r['rows_excluded_missing']} rows with missing values were excluded."]
-    return ["## Estimate", "", *lines, "", f"Tool result: `{result.id}`", ""]
+    lines = ["## Estimate", "", *lines, "", f"Tool result: `{result.id}`", ""]
+    if (snippet := reproduce_snippet(state, result)) is not None:
+        lines += ["### Reproduce this number", "", result.how or "", "", "```python", snippet]
+        lines += ["```", ""]
+    return lines
+
+
+def reproduce_snippet(state: RunState, result: Result) -> str | None:
+    """Python that reruns `result` from this run's state.json and its data file, for a reader
+    to check the number. Built only from the recorded call, with every value written as a
+    Python literal (`repr`), so nothing a model wrote can run as code. None for results saved
+    before calls were recorded, or without the mapping or data file the call needs."""
+    if result.call is None or state.mapping is None or not state.downloads:
+        return None
+    data = state.downloads[-1]
+    args = result.call["args"]
+    used = [args["treatment"], args["outcome"], *args.get("adjust_for", [])]
+    if args.get("cluster"):
+        used.append(args["cluster"])
+    function = result.call["function"].rsplit(".", 1)[-1]
+    call_args = ", ".join(f"{k}={v!r}" for k, v in args.items())
+    code = [f"# Code: causal-genie {result.tool_version}"]
+    if result.git_sha:
+        code[0] += f", git {result.git_sha}"
+    if result.lock_hash:
+        code.append(f"# Packages: uv.lock sha256 {result.lock_hash}")
+    file_name = Path(data.path).name
+    return "\n".join(
+        [
+            f"# Reproduces {result.id} from run {state.run_id}.",
+            *code,
+            f"# Data: {data.url} (sha256 {data.sha256}), saved as {file_name!r},",
+            "# next to this run's state.json.",
+            "from pathlib import Path",
+            "",
+            "from causal_genie.agent.state import RunState",
+            "from causal_genie.tools.derive import node_table",
+            "from causal_genie.tools.profile import read_table",
+            f"from causal_genie.tools.stats import {function}",
+            "",
+            'run = RunState.load(Path("state.json"))',
+            "assert run.mapping is not None",
+            f"raw = read_table(Path({file_name!r}), {data.part!r})",
+            f"data = node_table(raw, run.mapping)[{used!r}].dropna()",
+            f"result = {function}(data, {call_args})",
+            "print(result)",
+        ]
+    )
 
 
 def rct_lines(state: RunState, r: dict) -> list[str]:

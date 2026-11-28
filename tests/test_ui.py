@@ -8,7 +8,7 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from causal_genie.agent.state import DagEdge, ReportDraft, Result, RunState, Sentence
+from causal_genie.agent.state import DagEdge, Download, ReportDraft, Result, RunState, Sentence
 from causal_genie.agent.steps.report import VERDICT_LABELS, ledger_entries, write_report
 from causal_genie.tools.stats import risk_difference
 from causal_genie.ui import board, board_db
@@ -192,6 +192,40 @@ def test_sources_show_quote_link_and_tool_result_in_citation_order(ui_state) -> 
     assert "Ruetzler 2013" in study.markdown
     # the quote links to its page, scrolled to the first quoted passage
     assert "https://pubmed.ncbi.nlm.nih.gov/23921656#:~:text=sore%20throat" in study.markdown
+
+
+def test_an_analysis_card_shows_how_the_number_was_made(ui_state) -> None:
+    r = ui_state.results[0]
+    ui_state.results[0] = r.model_copy(
+        update={
+            "git_sha": "a" * 40,
+            "lock_hash": "b" * 64,
+            "call": {"function": "causal_genie.tools.stats.rct_effect", "args": {}},
+            "how": "Risk difference between 117 treated and 116 control rows.",
+        }
+    )
+    ui_state.downloads = [
+        Download(
+            url="https://example.org/licorice.csv",
+            path="cache/downloads/licorice.csv",
+            sha256="c" * 64,
+            bytes=1,
+            retrieved_at="2026-11-26T00:00:00+00:00",
+            doi=None,
+            license=None,
+        )
+    ]
+
+    card = sources(ui_state)[0].markdown
+
+    assert "Risk difference between 117 treated and 116 control rows." in card
+    assert "a" * 40 in card and "b" * 64 in card and "c" * 64 in card
+
+
+def test_an_old_analysis_card_has_no_provenance_lines(ui_state) -> None:
+    card = sources(ui_state)[0].markdown
+
+    assert "How it was made" not in card and "git" not in card
 
 
 def test_sources_group_a_studys_claims_on_one_card(two_studies) -> None:

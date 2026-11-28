@@ -45,7 +45,7 @@ def test_rct_result_records_how_it_was_made(trial: pd.DataFrame) -> None:
 
     assert r.call == {
         "function": "causal_genie.tools.stats.rct_effect",
-        "args": {"exposure": "treated", "outcome": "sore", "scale": "risk_difference"},
+        "args": {"treatment": "treated", "outcome": "sore", "scale": "risk_difference"},
     }
     assert r.how is not None
     assert "Newcombe" in r.how and "3 treated" in r.how and "4 control" in r.how
@@ -91,9 +91,9 @@ def test_backdoor_result_records_how_it_was_made() -> None:
     assert r.call == {
         "function": "causal_genie.tools.stats.backdoor_effect",
         "args": {
-            "exposure": "x",
+            "treatment": "x",
             "outcome": "y",
-            "covariates": ["c"],
+            "adjust_for": ["c"],
             "scale": "mean_difference",
             "cluster": None,
         },

@@ -83,7 +83,7 @@ def estimate_rct(
             "mapped_from": mapped_from,
         }
         rec["output"] = outputs
-        args = {"exposure": exposure, "outcome": outcome, "scale": scale}
+        args = {"treatment": exposure, "outcome": outcome, "scale": scale}
         n_missing = len(table) - len(data)
         how = (
             f"{scale.replace('_', ' ').capitalize()} between {outputs['n_treated']} treated "
@@ -158,9 +158,9 @@ def estimate_backdoor(
         }
         rec["output"] = outputs
         args = {
-            "exposure": exposure,
+            "treatment": exposure,
             "outcome": outcome,
-            "covariates": covariates,
+            "adjust_for": covariates,
             "scale": scale,
             "cluster": cluster,
         }
