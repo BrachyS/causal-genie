@@ -242,6 +242,46 @@ def test_a_mapped_column_that_is_all_missing_is_left_out_of_the_estimate(
     assert result.outputs["n"] == 7  # the one row without an outcome is the only one excluded
 
 
+def test_a_text_exposure_is_coded_by_the_level_the_mapping_names(
+    run_live, framed, round_plan, served
+) -> None:
+    served[LICORICE] = CSV.replace(b",0,", b",sugar,").replace(b",1,", b",licorice,")
+    undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
+    mapped = mapping(
+        {"columns": ["treat"], "derive": "equals", "level": "licorice"},
+        {"columns": ["pacu30min_throatPain"], "derive": "cutoff", "cutoff": 0},
+    )
+
+    state = run_live(
+        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, mapped, PROSE]
+    )
+
+    assert state.verdict == "estimated"
+    (result,) = state.results
+    assert result.outputs["mapped_from"]["licorice_gargle"] == "treat = licorice"
+
+
+def test_an_exposure_that_is_not_yes_no_gives_no_estimate_instead_of_crashing(
+    run_live, framed, round_plan, served, step_logs
+) -> None:
+    # Live run 20261126-184205-442733: the exposure was mapped to `firstname` (36 names) and
+    # the estimator's 0/1 check raised, so the run ended with no verdict and no report.
+    names = [b"Aisha", b"Brad", b"Emily", b"Jamal", b"Greg", b"Lakisha", b"Todd", b"Keisha"]
+    rows = [r.split(b",") for r in CSV.splitlines()[1:]]
+    served[LICORICE] = b"rownames,treat,pacu30min_throatPain\n" + b"".join(
+        b",".join([r[0], n, r[2]]) + b"\n" for r, n in zip(rows, names, strict=True)
+    )
+    undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
+
+    state = run_live(
+        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, MAPPED, PROSE]
+    )
+
+    assert state.results == []
+    assert state.verdict is not None and state.verdict != "estimated"
+    assert "not yes/no" in step_logs.text
+
+
 def test_user_can_say_assignment_was_random(run_live, framed, round_plan) -> None:
     undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
     asked: list[str] = []

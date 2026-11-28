@@ -194,6 +194,13 @@ def analyze(
             table = table.drop(columns=empty)
         if exposure in empty or outcome in empty:
             return
+        groups = set(table[exposure].dropna().unique())
+        if not groups <= {0, 1} or len(groups) < 2:
+            log.warning(
+                "no estimate: exposure %s (%s) is not yes/no (0/1) with both groups: %d values",
+                exposure, source(by_node[exposure]), len(groups),
+            )  # fmt: skip
+            return
         trial = source_trial(state, accepted)
         randomized = trial is not None or user_says_randomized(by_node[exposure], accepted, ask)
         roster = trial.n if trial is not None and documented(state, f"{trial.id}-n") else None
