@@ -282,6 +282,32 @@ def test_an_exposure_that_is_not_yes_no_gives_no_estimate_instead_of_crashing(
     assert "not yes/no" in step_logs.text
 
 
+def test_user_is_asked_about_randomization_for_a_text_exposure_coded_by_level(
+    run_live, framed, round_plan, served
+) -> None:
+    # Live run 20261128-151159-808af2: `race = black` is a coding of an assigned column, not
+    # a value computed from a date, but the user was never asked and the trial came out
+    # observational (⚠️ instead of ✅).
+    served[LICORICE] = CSV.replace(b",0,", b",sugar,").replace(b",1,", b",licorice,")
+    undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
+    mapped = mapping(
+        {"columns": ["treat"], "derive": "equals", "level": "licorice"},
+        {"columns": ["pacu30min_throatPain"], "derive": "cutoff", "cutoff": 0},
+    )
+    asked: list[str] = []
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        return "yes"
+
+    state = run_live(
+        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, mapped, PROSE], ask=ask
+    )
+
+    assert "randomly assigned" in asked[-1]
+    assert state.results[0].tool == "rct_effect"
+
+
 def test_user_can_say_assignment_was_random(run_live, framed, round_plan) -> None:
     undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
     asked: list[str] = []
