@@ -14,12 +14,14 @@ from causal_genie.agent.state import (
     DagEdge,
     DatasetCandidate,
     Download,
+    LLMCall,
     Query,
     QueryGroup,
     ReportDraft,
     ResearchPlan,
     ResearchRound,
     Result,
+    ReviewFlag,
     RunState,
     Sentence,
     SourceKind,
@@ -352,7 +354,30 @@ def test_scorecard_details_stay_on_one_line_per_case() -> None:
         "unflagged_retractions": [],
         "data": {"ok": True, "rank": None, "url": None},
         "dag_problems": [],
+        "review": None,
         "cost": {"tokens_in": 1, "tokens_out": 1, "calls": 1, "llm_s": 0.1, "wall_s": 1},
     }
     details = run_eval.scorecard_md([row]).split("## Details\n\n")[1]
     assert details.count("\n") == 1 and "Invalid JSON" in details
+
+
+def test_scorecard_counts_review_flags_and_skips_runs_without_a_review(sample_state) -> None:
+    assert run_eval.review_counts(sample_state) is None  # old run: no review call
+
+    sample_state.llm_calls.append(
+        LLMCall(
+            prompt_name="review", tier="review", model="m", user_content="u", response="{}",
+            tokens_in=1, tokens_out=1, latency_s=0.1,
+        )
+    )  # fmt: skip
+    sample_state.review_flags = [
+        ReviewFlag(sentence_id="summary[1]", code="overclaims", reason="CI crosses 0"),
+        ReviewFlag(sentence_id="summary[2]", code="outcome_mismatch", reason="proxy"),
+    ]
+    sample_state.review_dropped = ["Licorice likely reduces sore throat."]
+
+    assert run_eval.review_counts(sample_state) == {
+        "flags": 2,
+        "codes": ["overclaims", "outcome_mismatch"],
+        "dropped": 1,
+    }

@@ -584,6 +584,28 @@ class ReportDraft(Schema):
     limitations: list[Sentence]
 
 
+ReviewCode = Literal[
+    "overclaims",  # says more than the cited entries show (e.g. "reduces" when the CI crosses 0)
+    "contradicts_verdict",  # says the opposite of the controller's verdict
+    "misstates_certainty",  # sounds surer or less sure than the certainty rating
+    "outcome_mismatch",  # a cited claim about a proxy outcome stated as the PECO outcome
+    "uncited_framing",  # framing or advice that no cited entry supports
+]
+
+
+class ReviewFlag(Schema):
+    sentence_id: str  # e.g. "summary[1]", as listed in the reviewer's input
+    code: ReviewCode
+    reason: str  # one line, for the rewrite and the log
+
+
+class ReviewFlags(Schema):
+    """The reviewer's flags on the report draft. It only flags; the harness sends flagged
+    sentences into the one rewrite and drops any still flagged after it."""
+
+    flags: list[ReviewFlag]
+
+
 class GenieJudgment(Schema):
     """The model's read of the question and its draft aside; the harness decides."""
 
@@ -609,7 +631,7 @@ class LLMCall(Schema):
     """One model call as recorded for tracing, token counts and replay."""
 
     prompt_name: str
-    tier: Literal["small", "large"]
+    tier: Literal["small", "large", "review"]
     model: str
     user_content: str
     response: str  # final output text; schema-valid unless `error` is set
@@ -662,6 +684,8 @@ class RunState(Schema):
     failure: str | None = None  # API or schema error that stopped the run; report is partial
     prose: ReportDraft | None = None  # model-written report sections, after lint
     genie: str | None = None  # the Genie's aside, if the gate allowed one
+    review_flags: list[ReviewFlag] = []  # the reviewer's flags on the first draft
+    review_dropped: list[str] = []  # sentences still flagged after the rewrite, dropped
     report: str | None = None
     llm_calls: list[LLMCall] = Field(default_factory=list)
     versions: dict[str, str] = Field(default_factory=dict)  # models, tools, package

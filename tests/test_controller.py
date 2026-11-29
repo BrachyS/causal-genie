@@ -656,3 +656,29 @@ def test_cli_replay_runs_offline_without_keys(
     assert live.report is not None
     out = capsys.readouterr().out
     assert out.replace(replayed.name, "") == live.report.replace(live.run_id, "")
+
+
+def test_review_runs_after_the_report_and_the_cli_replays_it(
+    run_live, framed, round_plan, served, prompts_dir: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    served[RDATASETS_INDEX] = INDEX_HEADER.encode() + b"\n"
+    no_flags = json.dumps({"flags": []})
+    outcomes = [routed(True), framed, round_plan, extraction(quotes=[]), DAG, PROSE, no_flags]
+    live = run_live(KNUCKLES, outcomes, review=True)
+    assert [c.prompt_name for c in live.llm_calls][-2:] == ["report", "review"]
+    capsys.readouterr()
+
+    monkeypatch.setattr(controller, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(controller, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(controller, "load_dotenv", lambda: None)
+    monkeypatch.setattr(controller, "setup_logging", lambda: None)
+    real_replay = LLMClient.from_replay
+    monkeypatch.setattr(
+        LLMClient, "from_replay", lambda calls: real_replay(calls, prompts_dir=prompts_dir)
+    )
+    monkeypatch.setenv("CG_REPLAY", "1")
+    controller.main([KNUCKLES])  # a missing review call would raise KeyError in replay
+
+    (replayed,) = [p for p in (tmp_path / "runs").iterdir() if p.name != live.run_id]
+    again = RunState.load(replayed / "state.json")
+    assert [c.prompt_name for c in again.llm_calls][-2:] == ["report", "review"]

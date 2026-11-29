@@ -129,7 +129,7 @@ def test_a_repeated_call_in_a_run_reuses_the_first_answer(make_llm) -> None:
 def test_load_models_maps_tier_to_model_id() -> None:
     models = load_models()
 
-    assert set(models) == {"small", "large"}
+    assert set(models) == {"small", "large", "review"}
     assert all("/" in model for model in models.values())
 
 

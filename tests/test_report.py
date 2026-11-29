@@ -1,13 +1,10 @@
 import json
 
-import pytest
-
 from causal_genie.agent.certainty import certainty
 from causal_genie.agent.state import (
     Adjustment,
     DagEdge,
     DesignCheck,
-    Download,
     LookupCall,
     Query,
     ReportDraft,
@@ -25,35 +22,6 @@ from causal_genie.agent.steps.report import (
     sentence_problem,
     write_report,
 )
-from causal_genie.tools.stats import risk_difference
-
-
-@pytest.fixture
-def estimated_state(sample_state: RunState) -> RunState:
-    """The sample run after a risk-difference estimate on downloaded data."""
-    outputs = risk_difference(22, 117, 42, 116) | {
-        "rows_excluded_missing": 2,
-        "mapped_from": {
-            "licorice_gargle": "treat",
-            "sore_throat": "pacu30min_throatPain > 0",
-        },
-    }
-    sample_state.results = [
-        Result(id="res1", tool="rct_effect", tool_version="0.1.0", inputs_hash="h", outputs=outputs)
-    ]
-    sample_state.downloads = [
-        Download(
-            url="https://vincentarelbundock.github.io/Rdatasets/csv/medicaldata/licorice_gargle.csv",
-            path="cache/downloads/abc.csv",
-            sha256="2cc1078d",
-            bytes=11208,
-            retrieved_at="2026-11-03T16:00:00+00:00",
-            doi=None,
-            license="MIT",
-        )
-    ]
-    sample_state.verdict = "estimated"
-    return sample_state
 
 
 def test_estimated_report_shows_verdict_estimate_data_and_sources(estimated_state) -> None:

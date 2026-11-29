@@ -10,6 +10,14 @@ tiers:
     # Reasons before answering: 4000 ran out on the DAG prompt with no JSON written (live D4;
     # finish_reason=length, all reasoning_tokens). A one-line question used ~2000.
     max_tokens: 16000
+  review:  # flag-only reviewer of the report prose (T19); a different model family from the
+    # report writer (large), so it does not share the writer's blind spots. Live probe (Nov 29,
+    # 3 tries each on saved reports, reasoning on): schema valid first time, 7-18 s, 1.9-3.3k
+    # tokens out. Standing desk 20261125-085241-f8310f: summary[2] "reduce sitting time" flagged
+    # outcome_mismatch 3/3. Licorice 20261115-212135-098533: "less precise" (CIs 25.4 vs 25.5 pp
+    # wide) flagged overclaims 3/3; it missed "likely reduces" 0/3, which the T19.1 lint catches.
+    model: moonshotai/Kimi-K3
+    max_tokens: 16000
 
 # Prompts whose calls turn reasoning off (chat_template_kwargs thinking=false). report: live D0
 # (run 20261114-154259-6bb1d2) spent all 16,000 tokens reasoning and wrote nothing; its prose

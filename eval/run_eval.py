@@ -227,6 +227,18 @@ def dag_problems(state: RunState, case: dict) -> list[str]:
     return problems
 
 
+def review_counts(state: RunState) -> dict | None:
+    """The reviewer's flags on the first draft and the sentences it got dropped (T19);
+    None for a run made before the reviewer, so old runs are not scored as clean."""
+    if not any(c.prompt_name == "review" for c in state.llm_calls):
+        return None
+    return {
+        "flags": len(state.review_flags),
+        "codes": [f.code for f in state.review_flags],
+        "dropped": len(state.review_dropped),
+    }
+
+
 def cost(state: RunState, path: Path) -> dict:
     """Tokens, calls, model time, and wall time from the run ID's start to the saved state
     (includes any manual pause)."""
@@ -254,6 +266,7 @@ def replay(state: RunState, runs_dir: Path) -> RunState:
         state.clarifications.__getitem__ if state.clarifications else None,
         Path(user) if user else None,
         any(c.prompt_name == "genie_gate" for c in state.llm_calls),
+        any(c.prompt_name == "review" for c in state.llm_calls),
     )
 
 
@@ -285,6 +298,7 @@ def score(case: dict, path: Path | None, judge: LLMClient, replay_dir: Path) -> 
         "unflagged_retractions": unflagged_retractions(state, case),
         "data": data_check(state, case),
         "dag_problems": dag_problems(state, case),
+        "review": review_counts(state),
         "cost": cost(state, path),
     }
     try:
@@ -324,22 +338,24 @@ def scorecard_md(rows: list[dict]) -> str:
         "",
         "| Case | Run | Verdict (expected) | Replay | Key studies | Quotes found | Supports "
         "| Unsupported numbers | Forbidden | Disproving search | Data (rank) | DAG problems "
-        "| Tokens in / out | Wall s |",
-        "|" + "---|" * 14,
+        "| Review flags (dropped) | Tokens in / out | Wall s |",
+        "|" + "---|" * 15,
     ]
     for r in rows:
         if r["run_id"] is None:
-            lines.append(f"| {r['case']} | — | — ({r['expected']}) | — |" + " — |" * 10)
+            lines.append(f"| {r['case']} | — | — ({r['expected']}) | — |" + " — |" * 11)
             continue
         g, d, c = r["grounding"], r["data"], r["cost"]
         data = "n/a" if d["ok"] is None else ("✓" if d["ok"] else "✗")
         replay = "✓" if r["replay_ok"] else f"✗ {r['replay_error'] or r['replay_verdict']}"
+        v = r["review"]
+        review = "—" if v is None else f"{v['flags']} ({v['dropped']})"
         lines.append(
             f"| {r['case']} | `{r['run_id']}` | {'✓' if r['verdict_ok'] else '✗'} {r['verdict']} "
             f"({r['expected']}) | {replay} | {r['key_studies']} | {g['quote_found']}/{g['quoted']} "
             f"| {g['supports']}/{g['checked']} | {len(r['unsupported_numbers'])} "
             f"| {len(r['forbidden'])} | {'✓' if r['disproving_search'] else '✗'} "
-            f"| {data} ({d['rank'] or '—'}) | {len(r['dag_problems'])} "
+            f"| {data} ({d['rank'] or '—'}) | {len(r['dag_problems'])} | {review} "
             f"| {c['tokens_in']:,} / {c['tokens_out']:,} | {c['wall_s']:,} |"
         )
     lines += ["", "## Details", ""]
@@ -352,6 +368,7 @@ def scorecard_md(rows: list[dict]) -> str:
             "forbidden conclusions asserted": r["forbidden"],
             "unsupported numbers": r["unsupported_numbers"],
             "DAG problems": r["dag_problems"],
+            "reviewer flags": r["review"] and r["review"]["codes"],
             "Genie shown where forbidden": not r["genie_ok"],
             "retracted papers not flagged": r["unflagged_retractions"],
             "failure": r["failure"],
