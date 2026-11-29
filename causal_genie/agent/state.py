@@ -384,16 +384,27 @@ class TableProfile(Schema):
 
 
 # How the harness computes a node from its columns; a fixed menu, so no model-written code runs.
-DeriveRule = Literal["day_of_week", "weekend", "holiday", "season", "full_moon", "cutoff"]
+DeriveRule = Literal["day_of_week", "weekend", "holiday", "season", "full_moon", "cutoff", "equals"]
+
+
+def every_field_required(schema: dict) -> None:
+    """Strict structured output needs every field listed as required and none defaulted."""
+    schema["required"] = list(schema["properties"])
+    for prop in schema["properties"].values():
+        prop.pop("default", None)
 
 
 class NodeMapping(Schema):
+    # `level` has a default only so runs recorded before it existed still load and replay.
+    model_config = ConfigDict(extra="forbid", json_schema_extra=every_field_required)
+
     node: str
     # empty: the table lacks the node; a date rule takes one date column or year, month, day
     columns: list[str]
     derive: DeriveRule | None  # None: use the one column as it is
     cutoff: float | None  # derive="cutoff" only: node = any column > cutoff
     categorical: bool  # numeric codes that name categories (e.g. 1 = Monday), not amounts
+    level: str | None = None  # derive="equals" only: node = 1 where the column is this value
 
 
 class Mapping(Schema):

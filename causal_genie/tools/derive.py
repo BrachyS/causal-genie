@@ -93,8 +93,9 @@ DATE_RULES = {
 
 
 def node_values(df: pd.DataFrame, m: NodeMapping) -> pd.Series:
-    """One node's values: the column as is, a date rule, or a 0/1 cutoff on one or more
-    scores (yes if any is above it, e.g. sore throat at any of several time points)."""
+    """One node's values: the column as is, a date rule, a 0/1 cutoff on one or more
+    scores (yes if any is above it, e.g. sore throat at any of several time points), or a
+    0/1 coding of one value of a two-value column (`equals`)."""
     if m.derive in DATE_RULES:
         dates = to_dates(df, m.columns)
         return DATE_RULES[m.derive](dates).where(dates.notna())
@@ -105,7 +106,26 @@ def node_values(df: pd.DataFrame, m: NodeMapping) -> pd.Series:
         # yes if any score is above; no only if every score is there; else missing
         return above.astype(int).where(above | scores.notna().all(axis=1))
     column = df[m.columns[0]]
+    if m.derive == "equals":
+        return equals(column, m)
     return column.astype(str).where(column.notna()) if m.categorical else column
+
+
+def equals(column: pd.Series, m: NodeMapping) -> pd.Series:
+    """1 where a two-value column is `m.level`, 0 at its other value (e.g. race "black" vs
+    "white"), ignoring case: the model never sees a text column's values, so it can only
+    guess the spelling. With more than two values "not the level" would mix groups, and a
+    level the column lacks makes every row 0, so either leaves the node missing (logged)."""
+    text = column.astype(str).str.strip().str.lower().where(column.notna())
+    values = sorted(text.dropna().unique())
+    level = (m.level or "").strip().lower()
+    if len(values) != 2 or level not in values:
+        log.warning(
+            "equals: %s left missing: needs two values including %r, got %d: %s",
+            m.node, m.level, len(values), values[:10],
+        )  # fmt: skip
+        return pd.Series(float("nan"), index=column.index)
+    return (text == level).astype(int).where(text.notna())
 
 
 def node_table(df: pd.DataFrame, mapping: Mapping) -> pd.DataFrame:

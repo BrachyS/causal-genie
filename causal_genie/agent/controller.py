@@ -194,6 +194,13 @@ def analyze(
             table = table.drop(columns=empty)
         if exposure in empty or outcome in empty:
             return
+        groups = set(table[exposure].dropna().unique())
+        if not groups <= {0, 1} or len(groups) < 2:
+            log.warning(
+                "no estimate: exposure %s (%s) is not yes/no (0/1) with both groups: %d values",
+                exposure, source(by_node[exposure]), len(groups),
+            )  # fmt: skip
+            return
         trial = source_trial(state, accepted)
         randomized = trial is not None or user_says_randomized(by_node[exposure], accepted, ask)
         roster = trial.n if trial is not None and documented(state, f"{trial.id}-n") else None
@@ -261,8 +268,9 @@ def user_says_randomized(
     exposure: NodeMapping, accepted: DatasetCandidate, ask: Callable[[str], str] | None
 ) -> bool:
     """Ask the user whether assignment was random; only for an exposure that is a column as
-    is (a derived one, like moon phase, is never assigned). No user → not randomized."""
-    if ask is None or exposure.derive is not None:
+    is or one value of it (`equals`, e.g. race = black). One computed by a rule, like moon
+    phase, is never assigned. No user → not randomized."""
+    if ask is None or exposure.derive not in (None, "equals"):
         return False
     reply = ask(
         f"Was {exposure.node} (column {exposure.columns[0]}) randomly assigned in "

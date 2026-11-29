@@ -20,7 +20,9 @@ log = logging.getLogger(__name__)
 
 
 def unmapped(node: str) -> NodeMapping:
-    return NodeMapping(node=node, columns=[], derive=None, cutoff=None, categorical=False)
+    return NodeMapping(
+        node=node, columns=[], derive=None, cutoff=None, categorical=False, level=None
+    )
 
 
 def check_node(m: NodeMapping, columns: set[str]) -> NodeMapping:
@@ -31,6 +33,8 @@ def check_node(m: NodeMapping, columns: set[str]) -> NodeMapping:
         problem = f"rule {m.derive} needs one date column or year, month, day"
     elif m.derive == "cutoff" and (m.cutoff is None or not m.columns):
         problem = "rule cutoff needs columns and a cutoff value"
+    elif m.derive == "equals" and (m.level is None or len(m.columns) != 1):
+        problem = "rule equals needs one column and a level"
     elif m.derive is None and len(m.columns) > 1:
         problem = f"several columns {m.columns} but no rule to combine them"
     else:
@@ -63,6 +67,8 @@ def source(m: NodeMapping) -> str:
         if len(m.columns) == 1:
             return f"{m.columns[0]} > {m.cutoff:g}"
         return f"any of {', '.join(m.columns)} > {m.cutoff:g}"
+    if m.derive == "equals":
+        return f"{m.columns[0]} = {m.level}"
     if m.derive is not None:
         return f"{m.derive}({', '.join(m.columns)})"
     return m.columns[0] + (" (categories)" if m.categorical else "")

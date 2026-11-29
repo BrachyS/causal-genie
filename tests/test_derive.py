@@ -169,3 +169,38 @@ def test_timezone_dates_are_plain_calendar_days_so_the_full_moon_is_found() -> N
 
     assert dates.dt.tz is None
     assert full_moon(dates).tolist() == [1, 0]  # full moon 2000-01-21 (a lunar eclipse)
+
+
+def equals(level: str | None) -> NodeMapping:
+    return NodeMapping(
+        node="black_name", columns=["race"], derive="equals", cutoff=None, categorical=False,
+        level=level,
+    )  # fmt: skip
+
+
+def test_equals_codes_one_value_of_a_two_value_text_column_as_1() -> None:
+    # Live run 20261126-184205-442733: openintro::resume holds race as "white"/"black",
+    # which no rule could turn into the 0/1 exposure the estimators need.
+    df = pd.DataFrame({"race": ["white", "Black", None, "black "]})  # case and spaces ignored
+
+    values = node_values(df, equals("black"))
+
+    assert values.tolist()[:2] == [0, 1] and values.tolist()[3] == 1
+    assert values.isna().tolist() == [False, False, True, False]
+
+
+@pytest.mark.parametrize(
+    ("race", "level"),
+    [
+        (["white", "black", "asian"], "black"),  # three values: "not black" mixes two groups
+        (["afam", "cauc"], "black"),  # the level is not a value of the column
+    ],
+)
+def test_equals_leaves_the_node_missing_unless_the_column_has_two_values_and_the_level(
+    race, level, caplog
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        values = node_values(pd.DataFrame({"race": race}), equals(level))
+
+    assert values.isna().all()
+    assert "black_name" in caplog.text
