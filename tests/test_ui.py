@@ -354,7 +354,8 @@ def test_bands_group_cards_by_category_in_a_fixed_order_with_unknown_last() -> N
 
     grouped = bands(cards)
 
-    assert [name for name, _ in grouped] == [*CATEGORIES, OTHER][1:]  # no empty band
+    empty = {"🏠 Daily life", "🌿 Nature & environment"}
+    assert [name for name, _ in grouped] == [n for n in [*CATEGORIES, OTHER] if n not in empty]
     business = dict(grouped)["📈 Business (A/B tests)"]
     assert [c.run_id for c in business] == ["a", "b"]
     assert [c.question for c in dict(grouped)[OTHER]] == ["Do aliens cause crop circles?"]
@@ -386,6 +387,15 @@ def test_a_new_question_gets_the_category_the_model_picks(make_llm) -> None:
     assert category("Does coffee cause gout?", llm) == "🩺 Health"
     (request,) = fake.requests
     assert request["messages"][-1]["content"] == "<question>\nDoes coffee cause gout?\n</question>"
+
+
+def test_a_nature_question_goes_in_the_nature_band(make_llm) -> None:
+    llm, _ = make_llm(['{"topic": "nature"}'])
+
+    assert category("Does warmer water bleach coral reefs?", llm) == "🌿 Nature & environment"
+    assert category("Does ocean acidification stunt shellfish growth?", None) == (
+        "🌿 Nature & environment"
+    )
 
 
 @pytest.mark.parametrize("answer", ['{"topic": "politics"}', "not json"])

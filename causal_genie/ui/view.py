@@ -234,16 +234,18 @@ CATEGORIES: dict[str, tuple[str, ...]] = {
         "Does the full moon cause more births?",
         "Do ice cream sales at beaches cause shark attacks to occur?",
     ),
+    "🌿 Nature & environment": ("Does ocean acidification stunt shellfish growth?",),
     "📈 Business (A/B tests)": ("Did the new onboarding flow raise 7-day activation?",),
 }
 OTHER = "🗂️ Miscellaneous"
 _CATEGORY_OF = {normalize(q): name for name, qs in CATEGORIES.items() for q in qs}
 
-Topic = Literal["daily_life", "health", "fun", "business", "misc"]
+Topic = Literal["daily_life", "health", "fun", "nature", "business", "misc"]
 TOPICS: dict[Topic, str] = {
     "daily_life": "🏠 Daily life",
     "health": "🩺 Health",
     "fun": "🎈 Silly & fun",
+    "nature": "🌿 Nature & environment",
     "business": "📈 Business (A/B tests)",
     "misc": OTHER,
 }
