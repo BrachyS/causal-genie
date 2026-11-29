@@ -356,14 +356,16 @@ def study_plan_section(state: RunState) -> list[str]:
 
 
 def data_section(state: RunState) -> list[str]:
-    """Provenance of each downloaded dataset: URL, license, hash and retrieval time."""
+    """Provenance of each downloaded dataset: URL, license, hash, retrieval time and, when
+    its repository record names one, the study the data belong to."""
     if not state.downloads:
         return []
     lines = ["## Data used", ""]
     for d in state.downloads:
+        study = f", data of the study https://doi.org/{d.paper_doi}" if d.paper_doi else ""
         lines.append(
             f"- {d.url} — license {d.license or 'unknown'}, sha256 `{d.sha256}`, "
-            f"retrieved {d.retrieved_at}"
+            f"retrieved {d.retrieved_at}{study}"
         )
     return [*lines, ""]
 
@@ -439,7 +441,9 @@ def ledger_entries(state: RunState) -> dict[str, str]:
         confirmed = "confirmed" if state.mapping_confirmed else "not confirmed by the user"
         title = accepted.title if accepted else state.downloads[-1].url
         rows = f", {state.profile.rows} rows" if state.profile else ""
-        entries["F-data"] = f"Data used: {title}{rows}; column mapping {confirmed}"
+        paper = state.downloads[-1].paper_doi
+        study = f"; the data of the study doi:{paper}" if paper else ""
+        entries["F-data"] = f"Data used: {title}{rows}{study}; column mapping {confirmed}"
     elif state.datasets:
         restricted = sum(c.access == "restricted" for c in state.datasets)
         entries["F-data"] = (

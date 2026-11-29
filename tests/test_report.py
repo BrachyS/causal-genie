@@ -620,3 +620,12 @@ def test_common_cause_verdict_gives_the_report_its_shared_causes(sample_state) -
     assert "Causes of both, from checked sources (no study tests the link): temperature." in (
         write_report(sample_state)
     )
+
+
+def test_data_used_names_the_study_the_data_comes_from(estimated_state) -> None:
+    estimated_state.downloads[0].paper_doi = "10.1213/ane.0b013e318299a650"
+
+    report = write_report(estimated_state)
+
+    assert "data of the study https://doi.org/10.1213/ane.0b013e318299a650" in report
+    assert "10.1213/ane.0b013e318299a650" in ledger_entries(estimated_state)["F-data"]

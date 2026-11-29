@@ -14,6 +14,9 @@ An Our World in Data chart page maps to its metadata JSON the same way, and give
 the chart's full CSV (CC BY 4.0 by OWID's terms; third-party source data keeps its own
 terms, so the citation goes in the title).
 
+Dryad is also searched directly (`search_dryad`), and a Dryad record's files carry the DOI
+of the paper the data belong to, so the data step can link them to that paper's study.
+
 Not covered: OSF (files sit in nested folders and download from regional storage hosts).
 """
 
@@ -23,7 +26,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import PurePosixPath
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlencode
 
 import httpx
 
@@ -45,9 +48,11 @@ DATAVERSE = re.compile(
     r"|(?:dx\.)?doi\.org/10\.7910/)(DVN/[A-Z0-9]+)/?(?:[&#].*)?",
     re.IGNORECASE,
 )
+# A Dryad page names any DOI (most are 10.5061/dryad.…, some 10.25338/…); a doi.org link is
+# Dryad's only with its 10.5061/dryad. prefix.
 DRYAD = re.compile(
-    r"https://(?:datadryad\.org/(?:stash/)?dataset/doi:|(?:dx\.)?doi\.org/)10\.5061/"
-    r"(dryad\.[a-z0-9]+)/?(?:[?#].*)?",
+    r"https://(?:datadryad\.org/(?:stash/)?dataset/doi:(10\.\d{4,9}/[^?#\s]+?)"
+    r"|(?:dx\.)?doi\.org/(10\.5061/dryad\.[a-z0-9]+))/?(?:[?#].*)?",
     re.IGNORECASE,
 )
 OWID = re.compile(
@@ -62,6 +67,7 @@ DRYAD_HOST = "datadryad.org"
 DRYAD_API = f"https://{DRYAD_HOST}/api/v2"
 DRYAD_TOKEN_URL = f"https://{DRYAD_HOST}/oauth/token"
 DRYAD_RENEW_MARGIN_S = 300  # get a new token this long before the old one expires
+DRYAD_SEARCH_N = 5  # records taken from a Dryad search, best match first
 DRYAD_MAX_PAGES = 20  # a file list longer than this many pages is cut (and logged)
 # Dataverse serves ingested tables as tab-separated `.tab` files.
 FORMAT_ALIASES = {".tab": ".tsv"}
@@ -78,7 +84,7 @@ def record_api(url: str) -> str | None:
         return f"{DATAVERSE_API}/datasets/:persistentId/?persistentId=doi:10.7910/{m[1].upper()}"
     # Search results can give Dryad links percent-encoded twice (`doi%253A10.5061%252F…`).
     if m := DRYAD.fullmatch(unquote(unquote(url))):
-        return f"{DRYAD_API}/datasets/doi%3A10.5061%2F{m[1].lower()}"
+        return f"{DRYAD_API}/datasets/{quote(f'doi:{(m[1] or m[2]).lower()}', safe='')}"
     if m := OWID.fullmatch(url):
         return f"https://{OWID_HOST}/grapher/{m[1]}.metadata.json"
     return None
@@ -161,8 +167,29 @@ def fetch_record(api_url: str, http: httpx.Client, dryad: DryadAuth | None) -> l
     return dryad_files(dataset, entries)
 
 
+def search_dryad(
+    query: str, http: httpx.Client, dryad: DryadAuth, n: int = DRYAD_SEARCH_N
+) -> list[str]:
+    """The page URLs of the `n` Dryad datasets that best match `query`, from Dryad's own
+    search: a general web search finds few Dryad records, and misses ones that match well."""
+    url = f"{DRYAD_API}/search?{urlencode({'q': query, 'per_page': n})}"
+    response = http.get(url, headers=dryad.headers(http))
+    response.raise_for_status()
+    hits = response.json().get("_embedded", {}).get("stash:datasets", [])
+    return [f"https://{DRYAD_HOST}/dataset/{h['identifier']}" for h in hits]
+
+
+def primary_article(dataset: dict) -> str | None:
+    """The DOI of the paper a Dryad dataset is the data of, lowercased, if it names one."""
+    for work in dataset.get("relatedWorks") or []:
+        if work.get("relationship") == "primary_article" and work.get("identifierType") == "DOI":
+            return re.sub(r"^https?://(dx\.)?doi\.org/", "", work["identifier"]).lower()
+    return None
+
+
 def dryad_files(dataset: dict, entries: list[dict]) -> list[RepositoryFile]:
     """Files of a Dryad dataset's latest version; each downloads from the files API."""
+    paper_doi = primary_article(dataset)
     return [
         RepositoryFile(
             name=f["path"],
@@ -172,6 +199,7 @@ def dryad_files(dataset: dict, entries: list[dict]) -> list[RepositoryFile]:
             license=dataset.get("license"),
             doi=dataset["identifier"].removeprefix("doi:"),
             record_title=dataset["title"],
+            paper_doi=paper_doi,
         )
         for f in entries
     ]
