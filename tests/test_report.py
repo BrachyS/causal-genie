@@ -268,6 +268,28 @@ def test_lint_traces_numbers_to_cited_entries(estimated_state) -> None:
     assert check("Sore throat was checked in the first 24 h.", "F-verdict") is None  # PECO
 
 
+def test_causal_claim_must_cite_evidence_not_only_run_facts(estimated_state) -> None:
+    """From the licorice gallery run: the short answer said "likely reduces" citing only the
+    verdict and certainty, while our own estimate's CI crossed zero."""
+    entries = ledger_entries(estimated_state)
+    free = free_numbers(estimated_state)
+
+    def check(text: str, *cites: str) -> str | None:
+        return sentence_problem(Sentence(text=text, cites=list(cites)), entries, free)
+
+    claim = "The evidence suggests licorice gargling likely reduces sore throat."
+    assert "causal claim" in (check(claim, "F-verdict") or "")
+    assert check(claim, "F-verdict", "c1") is None  # a checked claim backs it
+    assert check(claim, "res1") is None  # our estimate backs it
+    # Negated, open-question or contrasted causal words are not claims of an effect.
+    no_effect = "The evidence does not show that licorice causes fewer sore throats."
+    assert check(no_effect, "F-verdict") is None
+    assert check("It is unclear whether licorice reduces sore throat.", "F-verdict") is None
+    contrast = "The sources point to a common cause rather than licorice causing it."
+    assert check(contrast, "F-verdict") is None
+    assert check("The verdict is estimated.", "F-verdict") is None  # no causal word
+
+
 def test_draft_that_passes_lint_is_kept_after_one_call(estimated_state, make_llm) -> None:
     llm, _ = make_llm([draft([sentence("Licorice gargle cut sore throat.", "c1", "res1")])])
 

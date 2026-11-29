@@ -11,8 +11,17 @@ from causal_genie.agent.state import (
     DatasetCandidate,
     LookupCall,
     ResearchPlan,
+    Result,
     RunState,
 )
+
+
+def test_old_results_load_without_provenance() -> None:
+    old = {"id": "res-1", "tool": "rct_effect", "tool_version": "0.1.0", "inputs_hash": "h"}
+
+    r = Result.model_validate(old | {"outputs": {}})
+
+    assert (r.git_sha, r.lock_hash, r.call, r.how) == (None, None, None, None)
 
 
 def test_run_state_round_trips_through_json(tmp_path: Path, sample_state: RunState) -> None:
