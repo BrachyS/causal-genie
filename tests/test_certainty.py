@@ -25,6 +25,12 @@ def test_rct_matching_the_question_starts_high(make_study) -> None:
     assert c is not None and c.level == "high"
 
 
+def test_experiment_matching_the_question_starts_high(make_study) -> None:
+    c = certainty([make_study(design="experiment"), make_study(design="cohort")])
+
+    assert c is not None and c.level == "high"
+
+
 def test_meta_analysis_of_trials_starts_high(make_study) -> None:
     studies = [make_study(design="meta_analysis", pooled="trials"), make_study(design="cohort")]
 

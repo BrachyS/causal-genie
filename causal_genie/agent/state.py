@@ -49,6 +49,7 @@ Design = Literal[
     "meta_analysis",
     "systematic_review",
     "RCT",
+    "experiment",  # treatments assigned by the researchers to animals, plants, tanks or plots
     "natural_experiment",
     "cohort",
     "case_control",

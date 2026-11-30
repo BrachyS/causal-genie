@@ -11,8 +11,8 @@ Return JSON with:
 - `title`: the study's title. For a secondary source, the title of the study it reports on if the text gives it; otherwise a short description of that study.
 - `first_author`: surname of the study's first author, or null if the text doesn't say.
 - `year`: the study's publication year, or null.
-- `design`: `meta_analysis`, `systematic_review`, `RCT`, `natural_experiment`, `cohort`, `case_control`, `cross_sectional`, `case_report` or `other`.
-- `pooled`: for a `meta_analysis` or `systematic_review`, what it pools: `trials` (only randomized trials), `observational`, `mixed` or, if the text doesn't say, `mixed`; `n/a` for any other design.
+- `design`: `meta_analysis`, `systematic_review`, `RCT`, `experiment`, `natural_experiment`, `cohort`, `case_control`, `cross_sectional`, `case_report` or `other`. `RCT` is a randomized trial in people. `experiment` is a lab or field experiment in which the researchers assigned the treatment to animals, plants, cells, tanks or plots (e.g. "larvae were reared at high or low pCO2", "plots were warmed or left as controls"). Use `meta_analysis` or `systematic_review` only when the source pools other studies, never for a single experiment.
+- `pooled`: for a `meta_analysis` or `systematic_review`, what it pools: `trials` (only randomized trials or experiments), `observational`, `mixed` or, if the text doesn't say, `mixed`; `n/a` for any other design.
 - `strategy`: how the study identified the effect: `randomization`, `adjustment`, `DiD`, `IV`, `RDD`, `other` or `unclear`.
 - `population`: who was studied, in a few words, as the source describes them (not the question's population).
 - `n`: number of participants, or null if not stated.

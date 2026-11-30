@@ -29,6 +29,7 @@ import tavily.errors
 from dotenv import load_dotenv
 from tavily import TavilyClient
 
+from causal_genie.agent.certainty import TRIAL_DESIGNS
 from causal_genie.agent.router import normalize, route
 from causal_genie.agent.state import (
     Adjustment,
@@ -254,13 +255,13 @@ def documented(state: RunState, claim_id: str) -> bool:
 
 
 def source_trial(state: RunState, accepted: DatasetCandidate) -> Study | None:
-    """The included RCT whose own data link gave the accepted table, if its design is
-    documented (quote found and supported): then assignment is documented by the paper."""
+    """The included RCT or experiment whose own data gave the accepted table, if its design
+    is documented (quote found and supported): then assignment is documented by the paper."""
     for s in state.studies:
-        if s.id == accepted.study_id and s.included and s.design == "RCT":
+        if s.id == accepted.study_id and s.included and s.design in TRIAL_DESIGNS:
             if documented(state, f"{s.id}-design"):
                 return s
-            log.info("study %s is an RCT, but its design claim is not documented", s.id)
+            log.info("study %s is a %s, but its design claim is not documented", s.id, s.design)
     return None
 
 
