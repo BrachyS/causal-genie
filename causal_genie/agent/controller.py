@@ -24,6 +24,7 @@ from uuid import uuid4
 
 import httpx
 import openai
+import pandas as pd
 import requests
 import tavily.errors
 from dotenv import load_dotenv
@@ -33,16 +34,18 @@ from causal_genie.agent.router import normalize, route
 from causal_genie.agent.state import (
     Adjustment,
     DatasetCandidate,
+    Mapping,
     NodeMapping,
     RunState,
     Study,
 )
 from causal_genie.agent.steps.dag import run_dag
-from causal_genie.agent.steps.data import find_data, use_table
+from causal_genie.agent.steps.data import TOP_N, find_data, use_table
 from causal_genie.agent.steps.estimate import cluster_column, estimate_backdoor, estimate_rct
 from causal_genie.agent.steps.frame import frame
 from causal_genie.agent.steps.genie import genie_aside
 from causal_genie.agent.steps.identify import map_columns, source
+from causal_genie.agent.steps.paper import read_paper_design
 from causal_genie.agent.steps.report import draft_report, write_report
 from causal_genie.agent.steps.research import research
 from causal_genie.agent.verdict import pick_verdict
@@ -89,16 +92,24 @@ def run(
     ask: Callable[[str], str] | None,
     data: Path | None = None,
     genie: bool = False,
+    top_n: int = TOP_N,
+    screen_records: bool = True,
+    paper_design: bool = True,
 ) -> RunState:
     """Route → frame → research → DAG → data → map → design → estimate → verdict → report,
     saving the run.
 
     `data` is the user's own table: it replaces the data search. `genie` turns on the
-    Genie's aside, still gated per run.
+    Genie's aside, still gated per run. `top_n` and `screen_records` are the data step's
+    rules (T14.11) and `paper_design` the mapping's (T14.12); a replay passes the
+    recorded run's, so older runs replay as they ran.
     """
     state = RunState(
         run_id=new_run_id(),
         question=question,
+        top_n=top_n,
+        screen_records=screen_records,
+        paper_design=paper_design,
         versions={"causal_genie": version("causal-genie")}
         | {f"model_{tier}": model for tier, model in llm.models.items()},
     )
@@ -176,6 +187,9 @@ def analyze(
             accepted = find_data(state, llm, searcher, fetcher, cache_dir)
     if accepted is None:
         return
+    if state.paper_design:
+        with state.timed("paper"):
+            read_paper_design(state, llm, searcher)
     with state.timed("map"):
         mapping = map_columns(state, llm, ask)
     by_node = {m.node: m for m in mapping.nodes if m.columns} if mapping else {}
@@ -185,7 +199,10 @@ def analyze(
     assert mapping is not None
     with state.timed("estimate"):
         table_file = state.downloads[-1]
-        table = node_table(read_table(Path(table_file.path), table_file.part), mapping)
+        raw = read_table(Path(table_file.path), table_file.part)
+        if state.experiment is not None:
+            mapping = hold_set_factors(state, raw, mapping)
+        table = node_table(raw, mapping)
         # A node with no values at all (e.g. a date rule applied to a weekday-name column)
         # would drop every row: leave it out, as if unmapped.
         empty = [node for node in by_node if table[node].isna().all()]
@@ -213,12 +230,13 @@ def analyze(
             roster=roster,
             unit=mapping.unit,
             time=mapping.time,
+            experiment=experiment_reason(state),
         )
         if not state.design.estimable:
             return
         binary = set(table[outcome].dropna().unique()) <= {0, 1}
         scale = "risk_difference" if binary else "mean_difference"
-        if state.design.design == "randomized":
+        if state.design.design in ("randomized", "experiment"):
             state.adjustment = Adjustment(adjust_for=[], missing=[], randomized=True)
             mapped_from = {n: source(by_node[n]) for n in (exposure, outcome)}
             state.results.append(
@@ -251,6 +269,34 @@ def analyze(
 def documented(state: RunState, claim_id: str) -> bool:
     """The ledger claim exists and passed both citation checks."""
     return any(c.id == claim_id and c.status == "documented" for c in state.claims)
+
+
+def hold_set_factors(state: RunState, raw: pd.DataFrame, mapping: Mapping) -> Mapping:
+    """The mapping with each other factor the experiment set (e.g. warming) held at its value
+    in the control group, so treated and control rows differ only by the exposure. A factor
+    with several values among the control rows can't be held, and is logged and left as is.
+    Saved on `state.mapping`, so the report and the rerun snippet use the same rows."""
+    assert state.experiment is not None
+    e = state.experiment
+    control_rows = raw[pd.to_numeric(raw[e.exposure_column], errors="coerce") == e.control]
+    hold = {}
+    for f in e.other_factors:
+        values = pd.to_numeric(control_rows[f.column], errors="coerce").dropna().unique()
+        if len(values) == 1:
+            hold[f.column] = float(values[0])
+        else:
+            log.warning("cannot hold %s: control rows have values %s", f.column, list(values))
+    log.info("experiment: rows kept at %s", hold)
+    mapping = mapping.model_copy(update={"hold": hold})
+    state.mapping = mapping
+    return mapping
+
+
+def experiment_reason(state: RunState) -> str | None:
+    """Why the data are an experiment (the paper's quote of its set levels), or None."""
+    if state.experiment is None:
+        return None
+    return f"the paper says the researchers set the exposure levels: {state.experiment.quote!r}"
 
 
 def source_trial(state: RunState, accepted: DatasetCandidate) -> Study | None:
@@ -353,6 +399,9 @@ def main(argv: list[str] | None = None) -> None:
             ask,
             args.data,
             genie,
+            top_n=recorded.top_n,
+            screen_records=recorded.screen_records,
+            paper_design=recorded.paper_design,
         )
     else:
         llm = LLMClient(make_openai(), load_models())

@@ -119,3 +119,14 @@ def test_observed_confounder_is_estimable_observational() -> None:
 
     assert (d.design, d.estimable, d.estimand) == ("observational", True, "ATE")
     assert "c" in d.key_assumption
+
+
+def test_an_experiment_with_set_levels_is_estimable_without_adjustment() -> None:
+    table = pd.DataFrame({"oa": [0, 0, 1, 1], "growth": [1.0, 1.2, 0.8, 0.9]})
+    why = "the paper says the researchers set the levels: 'pCO2 of 380 and 1000 μatm'"
+
+    d = detect_design(table, "oa", "growth", [edge("oa", "growth")], False, experiment=why)
+
+    assert (d.design, d.estimable, d.estimand) == ("experiment", True, "ATE")
+    assert d.reasons == [why]
+    assert "replicate" in d.check

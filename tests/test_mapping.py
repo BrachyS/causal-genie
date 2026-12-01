@@ -3,9 +3,11 @@ import json
 import pytest
 
 from causal_genie.agent.state import (
+    Claim,
     ColumnProfile,
     DagEdge,
     DatasetCandidate,
+    Experiment,
     NodeMapping,
     RunState,
     TableProfile,
@@ -185,3 +187,166 @@ def test_the_model_must_always_give_level_in_strict_mode() -> None:
     schema = NodeMapping.model_json_schema()
     assert "level" in schema["required"]
     assert "default" not in schema["properties"]["level"]
+
+
+# --- Cutoffs need a cited source (T14.12 a, a2) ---
+
+DEFINITION = Claim(
+    id="s1-outcome_definition",
+    text="licorice trial: outcome_definition = sore throat: any pain score > 0",
+    kind="definition",
+    study_id="s1",
+    quote="Sore throat was defined as any throat pain score greater than 0 on an 11-point scale.",
+    result_id=None,
+    status="documented",
+    grounding="quote_found",
+    support="supports",
+)
+
+
+@pytest.fixture
+def cited_state(mapped_state: RunState) -> RunState:
+    """D1 mapped under the T14.12 rule, with the trial's documented outcome definition."""
+    mapped_state.paper_design = True
+    mapped_state.claims = [DEFINITION]
+    mapped_state.datasets[0].study_id = "s1"  # the table is the trial's own data
+    return mapped_state
+
+
+def cut(name, columns, cutoff, claim=None) -> dict:
+    return node(name, columns, "cutoff", cutoff) | {"cutoff_claim": claim}
+
+
+def by_node(mapping) -> dict:
+    assert mapping is not None
+    return {m.node: m for m in mapping.nodes}
+
+
+def test_a_cutoff_citing_a_definition_that_states_its_number_is_kept(make_llm, cited_state) -> None:
+    llm, fake = make_llm(
+        [answer(node("licorice_gargle", ["treat"]),
+                cut("sore_throat", ["pacu30min_throatPain"], 0, DEFINITION.id))]
+    )  # fmt: skip
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert source(sore) == "pacu30min_throatPain > 0"
+    user = fake.requests[0]["messages"][1]["content"]
+    assert DEFINITION.id in user and "greater than 0" in user  # the model sees definitions
+    assert "Effect scale: risk_difference" in user
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [None, "s1-nonexistent", DEFINITION.id],  # none cited; unknown id; quote lacks 2.5
+)
+def test_an_unsourced_outcome_cutoff_is_refused_and_the_column_used_as_is(
+    make_llm, cited_state, step_logs, claim
+) -> None:
+    llm, _ = make_llm(
+        [answer(node("licorice_gargle", ["treat"]),
+                cut("sore_throat", ["pacu30min_throatPain"], 2.5, claim))]
+    )  # fmt: skip
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert (sore.columns, sore.derive, sore.cutoff) == (["pacu30min_throatPain"], None, None)
+    assert "cutoff refused" in step_logs.text
+
+
+def test_a_cutoff_citing_an_unresolved_claim_is_refused(make_llm, cited_state) -> None:
+    cited_state.claims = [DEFINITION.model_copy(update={"status": "unresolved"})]
+    llm, _ = make_llm([answer(cut("sore_throat", ["pacu30min_throatPain"], 0, DEFINITION.id))])
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert sore.derive is None
+
+
+def test_an_unsourced_cutoff_over_several_columns_leaves_the_node_unmapped(
+    make_llm, cited_state
+) -> None:
+    columns = ["pacu30min_throatPain", "pacu90min_throatPain"]
+    llm, _ = make_llm([answer(cut("sore_throat", columns, 3))])
+
+    assert by_node(map_columns(cited_state, llm, ask=None))["sore_throat"].columns == []
+
+
+def test_an_unsourced_exposure_cutoff_leaves_the_exposure_unmapped(make_llm, cited_state) -> None:
+    llm, _ = make_llm([answer(cut("licorice_gargle", ["treat"], 0.5))])
+
+    assert by_node(map_columns(cited_state, llm, ask=None))["licorice_gargle"].columns == []
+
+
+def test_a_numeric_outcome_stays_numeric_under_a_mean_difference_even_when_sourced(
+    make_llm, cited_state, step_logs
+) -> None:
+    assert cited_state.query is not None
+    cited_state.query.effect_scale = "mean_difference"
+    llm, _ = make_llm([answer(cut("sore_throat", ["pacu30min_throatPain"], 0, DEFINITION.id))])
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert (sore.columns, sore.derive) == (["pacu30min_throatPain"], None)
+    assert "mean_difference" in step_logs.text
+
+
+def test_runs_saved_before_t14_12_keep_any_cutoff_and_their_map_input(
+    make_llm, mapped_state
+) -> None:
+    assert mapped_state.paper_design is False
+    mapped_state.claims = [DEFINITION]
+    llm, fake = make_llm([answer(cut("sore_throat", ["pacu30min_throatPain"], 2.5))])
+
+    sore = by_node(map_columns(mapped_state, llm, ask=None))["sore_throat"]
+
+    assert source(sore) == "pacu30min_throatPain > 2.5"
+    user = fake.requests[0]["messages"][1]["content"]
+    assert "Effect scale" not in user and DEFINITION.id not in user
+
+
+def test_old_recorded_mappings_without_a_cutoff_claim_still_load() -> None:
+    assert NodeMapping.model_validate(node("x", ["y"])).cutoff_claim is None
+    assert "cutoff_claim" in NodeMapping.model_json_schema()["required"]
+
+
+def test_each_refused_cutoff_is_kept_on_the_mapping_but_not_asked_of_the_model(
+    make_llm, cited_state
+) -> None:
+    llm, fake = make_llm([answer(cut("licorice_gargle", ["treat"], 0.5))])
+
+    mapping = map_columns(cited_state, llm, ask=None)
+
+    assert mapping is not None
+    assert mapping.refused == [
+        "licorice_gargle: cutoff refused: 0.5 cites no documented study definition (treat > 0.5)"
+    ]
+    schema = fake.requests[0]["response_format"]["json_schema"]["schema"]
+    assert "refused" not in schema["properties"]
+
+
+def test_only_the_tables_own_paper_can_back_a_cutoff(make_llm, cited_state) -> None:
+    cited_state.datasets[0].study_id = "s2"  # the table belongs to another study
+    llm, fake = make_llm([answer(cut("sore_throat", ["pacu30min_throatPain"], 0, DEFINITION.id))])
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert sore.derive is None
+    assert DEFINITION.id not in fake.requests[0]["messages"][1]["content"]
+
+
+def test_the_papers_experiment_sets_the_exposure_whatever_the_model_proposed(
+    make_llm, cited_state, step_logs
+) -> None:
+    cited_state.experiment = Experiment(
+        exposure_column="treat", control=0, treatments=[1], quote="q", other_factors=[]
+    )
+    llm, _ = make_llm([answer(cut("licorice_gargle", ["treat"], 0.5, DEFINITION.id))])
+
+    exposure = by_node(map_columns(cited_state, llm, ask=None))["licorice_gargle"]
+
+    assert (exposure.columns, exposure.derive, exposure.control, exposure.treatments) == (
+        ["treat"], None, 0, [1],
+    )  # fmt: skip
+    assert source(exposure) == "treat: 0 (control) vs 1"
+    assert "set by the paper's experiment" in step_logs.text

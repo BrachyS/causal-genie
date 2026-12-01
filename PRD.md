@@ -65,7 +65,7 @@ Not medical, legal or financial advice; every report says so.
 | M2 | Route | cache / gallery replay / not causal / causal |
 | M3 | Research | Query groups → Tavily → Europe PMC metadata → dedupe by study → one model call per source → citation checks → certainty label → evidence-flow counts (§5.3) |
 | M4 | DAG | Built from claims; each edge cites a claim or is marked "assumed"; cycle check; rendered PNG + JSON |
-| M5 | Data | Paper → data links + allowlisted search → rule filter → score top 10 → download top 1 (try next, ≤ 3) |
+| M5 | Data | Paper → data links + allowlisted search → rule filter → record screen → score top 20 → download top 1 (try next, ≤ 3) |
 | M6 | Map + identify | Model suggests column ↔ node mapping, user confirms; derived variables (calendar, moon phase); DoWhy backdoor set; RCT detection; selection-after-assignment check; **recognizes DiD, IV and RDD setups** (named and explained, not estimated) |
 | M7 | Estimate | **RCT:** risk difference + Newcombe CI, or mean difference + Welch CI. **Observational:** OLS/logistic adjustment, naive vs adjusted side by side |
 | M8 | Verdict + report | Controller picks the verdict; report written only from checked evidence and tool results; lint; Genie aside behind the gate |
@@ -251,7 +251,7 @@ The **checked evidence** is the list of `Claim`s: statements from sources, each 
 
 - **Sources:** data links from included studies first, then Tavily + repository search, both limited to the allowlist: Zenodo, Harvard Dataverse, Dryad, figshare, OSF, Rdatasets, ClinicalTrials.gov v2, and named GitHub repos only (FiveThirtyEight `data`, `medicaldata`). Restricted hosts (Vivli, YODA, BioLINCC, PhysioNet/MIMIC, UK Biobank) → 🔒, never downloaded. Data searches ask Tavily to restrict to the allowlisted hosts (see §5.3).
 - **Single table only in the MVP.** Multi-table datasets (e.g., NHANES, which also needs survey weights) are reported as candidates the MVP can't use yet, usually → ⚠️ or 📚. Safe joins are stretch work.
-- **Screening:** rule filter (host, license, format, size, keywords; no tokens) → small model scores the top 10 on coverage of DAG nodes → download the top 1, next if it fails, ≤ 3. The eval logs the accepted dataset's rank so the top-10 cap can be checked.
+- **Screening:** rule filter (host, license, format, size, keywords; no tokens) → one small-model call reads each repository record's title, abstract and file names and says whether it measures the outcome in the question's population and which files hold it; the harness drops the other records and files → small model scores the top 20 (at most 5 files a record) on coverage of DAG nodes, 10 per call → download the top 1, next if it fails, ≤ 3. Runs saved before this used the top 10 and no record screen, and replay that way. The eval logs the accepted dataset's rank so the top-20 cap can be checked.
 - **Must-haves:** treatment, outcome and adjustment set covered · open license · matching population/period · single table · ≤ 50 MB.
 - **Hard rules:** allowlist only · no private-network addresses · CSV/TSV/XLSX/Parquet/ZIP only · nothing executed from downloads · DOI, license, date and checksum recorded · downloads never committed · **finding a dataset never justifies an estimate on its own.**
 

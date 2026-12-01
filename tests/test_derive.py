@@ -204,3 +204,25 @@ def test_equals_leaves_the_node_missing_unless_the_column_has_two_values_and_the
 
     assert values.isna().all()
     assert "black_name" in caplog.text
+
+
+def test_an_experiments_exposure_is_its_control_level_against_its_treatment_levels() -> None:
+    df = pd.DataFrame({"co2": [380, 550, 1000, 900]})
+    m = NodeMapping(
+        node="oa", columns=["co2"], derive=None, cutoff=None, categorical=False,
+        control=380, treatments=[550, 1000],
+    )  # fmt: skip
+
+    assert node_values(df, m).tolist()[:3] == [0, 1, 1]
+    assert pd.isna(node_values(df, m).iloc[3])  # not a level of the experiment
+
+
+def test_node_table_keeps_only_rows_where_set_factors_are_at_their_control_value() -> None:
+    df = pd.DataFrame({"co2": [380, 1000, 1000], "temp": [14, 14, 16], "y": [1.0, 2.0, 3.0]})
+    nodes = [
+        NodeMapping(node=n, columns=[c], derive=None, cutoff=None, categorical=False)
+        for n, c in (("oa", "co2"), ("y", "y"))
+    ]
+    mapping = Mapping(nodes=nodes, unit=None, time=None, hold={"temp": 14})
+
+    assert node_table(df, mapping)["y"].tolist() == [1.0, 2.0]

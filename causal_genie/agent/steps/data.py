@@ -3,9 +3,11 @@
 Candidates come from included studies' data links first, then a Tavily search restricted to
 allowlisted hosts, Dryad's own search (T14.9) and the Rdatasets index. A rule filter (no
 model tokens) rejects restricted, multi-table, off-allowlist, non-data, oversized,
-closed-license and off-topic candidates; the
-top 10 by keyword match (rare words weigh more) have their header line read, and the small
-model says which DAG nodes each covers. The harness computes the scores, then downloads the
+closed-license and off-topic candidates. The small model then reads each repository
+record's abstract and file names, and the harness drops records that don't measure the
+outcome and files the model didn't name (T14.11). The top 20 by keyword match (rare words
+weigh more; at most 5 files a record) have their header line read, and the small model says,
+10 at a time, which DAG nodes each covers. The harness computes the scores, then downloads the
 best (next on failure, at most 3). If no candidate covers both exposure and outcome, it
 searches once more naming what's missing. Every candidate is kept on the run with why it was
 rejected or which rank won.
@@ -28,12 +30,15 @@ from causal_genie.agent.state import (
     DataCoverage,
     DatasetCandidate,
     Download,
+    RecordScreen,
     RepositoryFile,
     RunState,
     SourceKind,
+    TablePick,
 )
 from causal_genie.llm.client import LLMClient
 from causal_genie.tools.airdata import airdata_files, question_years
+from causal_genie.tools.citations import quote_found
 from causal_genie.tools.derive import DATE_RULES
 from causal_genie.tools.download import (
     ALLOWLIST,
@@ -44,6 +49,7 @@ from causal_genie.tools.download import (
     Fetcher,
     allowlisted,
 )
+from causal_genie.tools.identify import identify
 from causal_genie.tools.profile import NotSingleTable, profile, table_parts
 from causal_genie.tools.search import Searcher
 
@@ -52,7 +58,9 @@ log = logging.getLogger(__name__)
 RDATASETS = "https://vincentarelbundock.github.io/Rdatasets"
 MULTI_PART_FORMATS = {".xlsx", ".zip"}  # may hold several tables; looked inside while screening
 RDATASETS_INDEX = f"{RDATASETS}/datasets.csv"
-TOP_N = 10
+TOP_N = 20  # headers read; runs saved before T14.11 read 10 (`RunState.top_n`)
+SCORE_BATCH = 10  # candidates per `data_coverage` call
+MAX_PER_RECORD = 5  # header reads one repository record may take
 MAX_DOWNLOADS = 3
 # Day-of-month column names that, with `year` and `month`, give a calendar date.
 DAY_COLUMNS = ("day", "day_of_month", "date_of_month", "mday")
@@ -124,6 +132,8 @@ def find_data(
     found += dryad_candidates(state, index, fetcher)
     found += repository_candidates(index, kws)
     found += airdata_candidates(state, kws, searched)
+    if state.paper_design:
+        link_to_studies(found, state)
     state.datasets = screen(
         unique(found), state, llm, fetcher, kws, keywords([outcome]), index, cache_dir
     )
@@ -138,7 +148,10 @@ def find_data(
             unique(new), state, llm, fetcher, kws, keywords(missing), index, cache_dir
         )
 
-    rank(state.datasets)
+    if state.paper_design:
+        rank_by_fit(state, llm)
+    else:
+        rank(state.datasets)
     return pick(state, fetcher, cache_dir, max_downloads)
 
 
@@ -248,6 +261,7 @@ def repository_candidate(
     record's license and DOI and the format from the file's name."""
     c = candidate(f.url, source, f"{title or f.record_title}: {f.name}", description, f.bytes)
     c.license, c.doi, c.format, c.paper_doi = f.license, f.doi, f.format, f.paper_doi
+    c.record_title, c.record_abstract, c.file_name = f.record_title, f.record_abstract, f.name
     return c
 
 
@@ -349,6 +363,17 @@ def dryad_candidates(
     return found
 
 
+def link_to_studies(found: list[DatasetCandidate], state: RunState) -> None:
+    """Link each repository file that names its paper to that included study, whichever
+    search found it (T14.12): a file found first by the web search was otherwise left
+    unlinked, so its paper could not be read for its design."""
+    by_doi = {s.doi.lower(): s.id for s in state.studies if s.included and s.doi}
+    for c in found:
+        if c.study_id is None and c.paper_doi in by_doi:
+            c.study_id = by_doi[c.paper_doi]
+            log.info("%s is the data of study %s", c.url, c.study_id)
+
+
 def repository_candidates(index: pd.DataFrame, kws: list[str]) -> list[DatasetCandidate]:
     """Rdatasets tables whose package, name or title contains a keyword."""
     hits = index_text(index).apply(lambda t: any(mentions(t, kw) for kw in kws))
@@ -414,20 +439,29 @@ def screen(
     index: pd.DataFrame,
     cache_dir: Path,
 ) -> list[DatasetCandidate]:
-    """Rule-filter the candidates, read the top 10's headers, have the model score them.
+    """Rule-filter the candidates, screen repository records, read the top headers, have the
+    model score them.
 
-    The top 10 come from `shortlist`; `lead` is the outcome's keywords, since a table must
-    hold the outcome while an exposure like moon phase may be derived. A workbook or ZIP in
-    the top 10 is downloaded to read its headers, and each of its tables becomes its own
-    candidate (`split_parts`); the list returned includes them.
+    The top `state.top_n` come from `shortlist`; `lead` is the outcome's keywords, since a
+    table must hold the outcome while an exposure like moon phase may be derived. A workbook
+    or ZIP in the top is downloaded to read its headers, and each of its tables becomes its
+    own candidate (`split_parts`); the list returned includes them. Runs saved before T14.11
+    (`state.screen_records` False) replay without the screen, the per-record cap or batches.
     """
+    top_n = state.top_n
     for c in found:
         rule_filter(c, kws)
+    if state.screen_records:
+        records = [c for c in found if c.rejected_reason is None and c.record_abstract is not None]
+        if records:
+            screen_records(records, state, llm)
     passing = shortlist([c for c in found if c.rejected_reason is None], kws, lead, index)
-    for c in passing[TOP_N:]:
-        c.rejected_reason = f"outside the top {TOP_N} by keyword match"
+    if state.screen_records:
+        passing = cap_per_record(passing)
+    for c in passing[top_n:]:
+        c.rejected_reason = f"outside the top {top_n} by keyword match"
     top: list[DatasetCandidate] = []
-    for c in passing[:TOP_N]:
+    for c in passing[:top_n]:
         if file_format(c) in MULTI_PART_FORMATS:
             parts = split_parts(c, fetcher, cache_dir)
             found = [p for f in found for p in (parts if f is c else [f])]
@@ -440,8 +474,9 @@ def screen(
             c.rejected_reason = f"header could not be read: {e}"
         top.append(c)
     scorable = [c for c in top if c.rejected_reason is None]
-    if scorable:
-        score(scorable, state, llm)
+    batch = SCORE_BATCH if state.screen_records else max(len(scorable), 1)
+    for i in range(0, len(scorable), batch):
+        score(scorable[i : i + batch], state, llm)
     log.info(
         "screened %d candidates: %d passed the rules, %d scored",
         len(found),
@@ -449,6 +484,73 @@ def screen(
         len(scorable),
     )
     return found
+
+
+def record_key(c: DatasetCandidate) -> tuple[str | None, str | None]:
+    """Which repository record a candidate's file belongs to."""
+    return c.doi, c.record_title
+
+
+def screen_records(cands: list[DatasetCandidate], state: RunState, llm: LLMClient) -> None:
+    """One small-model call over the repository records among `cands`: from each record's
+    title, abstract and file names it says whether the record measures the outcome in the
+    question's population and which files hold that. The harness rejects every file of a
+    record judged not to, or not judged, and each file the model did not name."""
+    assert state.query is not None
+    records: dict[tuple[str | None, str | None], list[DatasetCandidate]] = {}
+    for c in cands:
+        records.setdefault(record_key(c), []).append(c)
+    groups = list(records.values())
+    listing = "\n\n".join(
+        f"{i}. {files[0].record_title}\n   Abstract: {files[0].record_abstract or '(none)'}\n"
+        f"   Files: {', '.join(c.file_name or '' for c in files)}"
+        for i, files in enumerate(groups, 1)
+    )
+    user = (
+        f"Exposure: {state.query.exposure.name} ({state.query.exposure.definition})\n"
+        f"Outcome: {state.query.outcome.name} ({state.query.outcome.definition})\n"
+        f"Population: {state.query.population}\n\n"
+        f"Records:\n\n{listing}"
+    )
+    answer = llm.complete("small", "screen_records", user, RecordScreen)
+    by_number = {a.record: a for a in answer.records}
+    outcome = state.query.outcome.name
+    for i, files in enumerate(groups, 1):
+        judgement = by_number.get(i)
+        if judgement is None:
+            reason = "record screen: not judged"
+        elif not judgement.measures_outcome:
+            reason = f"record screen: does not measure {outcome} ({judgement.reason})"
+        else:
+            reason = None
+        log.info(
+            "record screen %s: %s",
+            files[0].record_title,
+            judgement.model_dump() if judgement else "not judged",
+        )
+        for c in files:
+            if judgement is not None:
+                c.exposure_assigned = judgement.exposure == "assigned"
+            if reason is not None:
+                c.rejected_reason = reason
+            elif judgement is not None and c.file_name not in judgement.files:
+                c.rejected_reason = "record screen: not a file the outcome is measured in"
+
+
+def cap_per_record(passing: list[DatasetCandidate]) -> list[DatasetCandidate]:
+    """`passing` without any repository record's files past its first `MAX_PER_RECORD`, so
+    one many-file record cannot fill the header reads; those are rejected with why."""
+    taken: dict[tuple[str | None, str | None], int] = {}
+    kept = []
+    for c in passing:
+        if c.record_title is not None:
+            key = record_key(c)
+            taken[key] = taken.get(key, 0) + 1
+            if taken[key] > MAX_PER_RECORD:
+                c.rejected_reason = f"over {MAX_PER_RECORD} files of one record for header reads"
+                continue
+        kept.append(c)
+    return kept
 
 
 def file_format(c: DatasetCandidate) -> str:
@@ -517,6 +619,7 @@ def score(cands: list[DatasetCandidate], state: RunState, llm: LLMClient) -> Non
         if unknown := set(given) - set(nodes):
             log.warning("candidate %d: ignored coverage of unknown nodes %s", i, sorted(unknown))
         c.coverage = {n: given.get(n) for n in nodes}
+        c.outcome_direct = by_number[i].outcome_direct
         cover_calendar_nodes(c)
         c.score = sum(col is not None for col in c.coverage.values()) / len(nodes)
         lacks = [n for n in nodes[:2] if c.coverage[n] is None]
@@ -564,6 +667,80 @@ def rank(cands: list[DatasetCandidate]) -> None:
     scored.sort(key=lambda c: (c.rejected_reason is not None, -(c.score or 0)))
     for i, c in enumerate(scored, 1):
         c.rank = i
+
+
+def fit_key(c: DatasetCandidate, state: RunState) -> tuple[bool, ...]:
+    """Sort key for a usable candidate (T14.12), first difference wins: the outcome column
+    measures the question's outcome directly; the data come from an experiment or are the
+    data of a paper in the evidence; the covered nodes hold a valid adjustment set from the
+    DAG (mediators and side nodes don't count). Row counts and graph breadth don't count."""
+    assert state.query is not None
+    exposure, outcome = state.query.exposure.name, state.query.outcome.name
+    experiment = bool(c.exposure_assigned) or c.study_id is not None
+    covered = [n for n, col in c.coverage.items() if col is not None]
+    adjusted = identify(state.edges, exposure, outcome, covered, randomized=experiment)
+    return (not c.outcome_direct, not experiment, adjusted.adjust_for is None)
+
+
+def rank_by_fit(state: RunState, llm: LLMClient) -> None:
+    """Rank scored candidates 1..n (T14.12): usable ones by `fit_key`, then the rest by
+    score. If several usable ones tie at the top, the model picks one from their abstracts
+    (`pick_tied`); otherwise ties keep list order."""
+    scored = [c for c in state.datasets if c.score is not None]
+    usable = sorted(
+        (c for c in scored if c.rejected_reason is None), key=lambda c: fit_key(c, state)
+    )
+    rest = sorted(
+        (c for c in scored if c.rejected_reason is not None), key=lambda c: -(c.score or 0)
+    )
+    top = [c for c in usable if usable and fit_key(c, state) == fit_key(usable[0], state)]
+    if len(top) > 1 and (chosen := pick_tied(top, state, llm)) is not None:
+        usable.remove(chosen)
+        usable.insert(0, chosen)
+    for i, c in enumerate([*usable, *rest], 1):
+        c.rank = i
+
+
+def about(c: DatasetCandidate) -> str:
+    """What a candidate says about itself: its record's abstract, else its description."""
+    return c.record_abstract or c.description or c.title
+
+
+def pick_tied(
+    tied: list[DatasetCandidate], state: RunState, llm: LLMClient
+) -> DatasetCandidate | None:
+    """One small-model call: which of the tied tables answers the question better or has the
+    more robust design, from their abstracts, titles and columns. The harness takes the pick
+    only if it is one of them and its quote is in that table's abstract; else None (logged)."""
+    assert state.query is not None
+    listing = "\n\n".join(
+        f"{i}. {c.title}\n   Abstract: {about(c)}\n"
+        f"   Columns: {', '.join(c.columns) if c.columns else '(not known)'}\n"
+        f"   Data of a paper in the evidence: {'yes' if c.study_id else 'no'}; "
+        f"exposure set by the researchers: "
+        f"{ {True: 'yes', False: 'no', None: 'unknown'}[c.exposure_assigned] }"
+        for i, c in enumerate(tied, 1)
+    )
+    user = (
+        f"Exposure: {state.query.exposure.name} ({state.query.exposure.definition})\n"
+        f"Outcome: {state.query.outcome.name} ({state.query.outcome.definition})\n"
+        f"Population: {state.query.population}\n\n"
+        f"Tied tables:\n\n{listing}"
+    )
+    answer = llm.complete("small", "pick_table", user, TablePick)
+    if not 1 <= answer.candidate <= len(tied):
+        log.warning(
+            "table pick %d is not one of the tied tables; list order kept", answer.candidate
+        )
+        return None
+    chosen = tied[answer.candidate - 1]
+    if not quote_found(answer.quote, about(chosen)):
+        log.warning(
+            "table pick %d: quote not found in its abstract: %r", answer.candidate, answer.quote
+        )
+        return None
+    log.info("table pick: %s (%s)", chosen.url, answer.reason)
+    return chosen
 
 
 def pick(

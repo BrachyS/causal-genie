@@ -254,6 +254,9 @@ def replay(state: RunState, runs_dir: Path) -> RunState:
         state.clarifications.__getitem__ if state.clarifications else None,
         Path(user) if user else None,
         any(c.prompt_name == "genie_gate" for c in state.llm_calls),
+        top_n=state.top_n,
+        screen_records=state.screen_records,
+        paper_design=state.paper_design,
     )
 
 

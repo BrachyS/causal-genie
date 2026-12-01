@@ -141,7 +141,13 @@ def confounders_section(state: RunState) -> list[str]:
     lines = ["## Key confounders", ""]
     lines += [f"- {c}" for c in found] or ["No confounder in the DAG."]
     a = state.adjustment
-    if a is not None and a.randomized:
+    if state.design is not None and state.design.design == "experiment":
+        lines += [
+            "",
+            "Data are from an experiment: the researchers set the exposure levels, so the "
+            "groups are compared directly and none is adjusted for.",
+        ]
+    elif a is not None and a.randomized:
         lines += [
             "",
             "Data are randomized: assignment balances confounders, so none is adjusted for.",
@@ -367,6 +373,13 @@ def data_section(state: RunState) -> list[str]:
             f"- {d.url} — license {d.license or 'unknown'}, sha256 `{d.sha256}`, "
             f"retrieved {d.retrieved_at}{study}"
         )
+    if state.mapping is not None:
+        lines += [f"- Not used: {why}" for why in state.mapping.refused]
+        lines += [
+            f"- Rows kept: {column} = {value:g} (set with the exposure in other groups; "
+            "held at its control value)"
+            for column, value in state.mapping.hold.items()
+        ]
     return [*lines, ""]
 
 
@@ -444,6 +457,11 @@ def ledger_entries(state: RunState) -> dict[str, str]:
         paper = state.downloads[-1].paper_doi
         study = f"; the data of the study doi:{paper}" if paper else ""
         entries["F-data"] = f"Data used: {title}{rows}{study}; column mapping {confirmed}"
+        if state.mapping is not None and state.mapping.refused:
+            entries["F-mapping"] = (
+                "Cutoffs the harness refused (better no cutoff than a guessed one): "
+                + "; ".join(state.mapping.refused)
+            )
     elif state.datasets:
         restricted = sum(c.access == "restricted" for c in state.datasets)
         entries["F-data"] = (

@@ -169,12 +169,15 @@ def detect_design(
     allocation: float = 0.5,
     unit: str | None = None,
     time: str | None = None,
+    experiment: str | None = None,
 ) -> DesignCheck:
     """Label the data's design: randomized only if assignment is documented (`randomized`) and
     is the exposure column; otherwise RDD, DiD, IV or plain observational data.
 
     `table` has one column per mapped node (plus a panel's `unit` and `time`); `roster` is the
-    number randomized when the source states it.
+    number randomized when the source states it. `experiment` is why the data come from an
+    experiment whose levels the researchers set (the paper's quote); it is compared arm to
+    arm like a trial, without being called randomized.
     """
     if randomized:
         if reasons := selection_reasons(table, exposure, roster, allocation):
@@ -195,6 +198,19 @@ def detect_design(
                 check="arm sizes match the planned allocation",
                 reasons=["assignment is documented and recorded in the exposure column"],
             )
+        log.info("detect_design: %s", design)
+        return design
+    if experiment is not None:
+        design = DesignCheck(
+            design="experiment",
+            estimable=True,
+            key_assumption="the researchers set the exposure levels and kept the groups "
+            "otherwise alike, so they differ only by the exposure",
+            estimand="ATE",
+            check="count the replicate units (e.g. tanks): rows sharing a tank are not "
+            "independent, so the interval may be too narrow",
+            reasons=[experiment],
+        )
         log.info("detect_design: %s", design)
         return design
 

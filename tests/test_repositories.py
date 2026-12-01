@@ -6,6 +6,7 @@ import pytest
 from conftest import FIXTURES
 
 from causal_genie.tools.repositories import (
+    RECORD_ABSTRACT_CHARS,
     DryadAuth,
     fetch_record,
     parse_record,
@@ -395,3 +396,64 @@ def test_dryad_files_without_a_primary_article_have_no_paper_doi() -> None:
     files = fetch_record(DRYAD_API, http, DryadAuth("id", "s", clock=Clock()))
 
     assert {f.paper_doi for f in files} == {None}
+
+
+# --- Record abstracts for the screen (T14.11) ---
+
+
+def test_dryad_files_carry_the_abstract_and_methods_without_html() -> None:
+    dataset = fixture("dryad_dataset.json") | {
+        "abstract": "<p>Shell <b>growth</b> of red abalone &amp; pH.</p>",
+        "methods": "<p>Juveniles were weighed\n monthly.</p>",
+    }
+    http, _ = dryad_web({DRYAD_API: dataset})
+
+    files = fetch_record(DRYAD_API, http, DryadAuth("id", "s", clock=Clock()))
+
+    assert {f.record_abstract for f in files} == {
+        "Shell growth of red abalone & pH. Methods: Juveniles were weighed monthly."
+    }
+
+
+def test_record_abstract_is_trimmed() -> None:
+    body = fixture("zenodo_record.json")
+    body["metadata"]["description"] = "word " * 1000
+
+    (f, *_) = parse_record("https://zenodo.org/api/records/7826073", body)
+
+    assert f.record_abstract is not None
+    assert len(f.record_abstract) <= RECORD_ABSTRACT_CHARS + 1
+    assert f.record_abstract.endswith("…")
+
+
+def test_zenodo_figshare_and_dataverse_files_carry_the_record_description() -> None:
+    zenodo = fixture("zenodo_record.json")
+    zenodo["metadata"]["description"] = "<p>Cloud trails</p>"
+    figshare = fixture("figshare_article.json") | {"description": "Plant <i>data</i>"}
+    dataverse = fixture("dataverse_dataset.json")
+    fields = dataverse["data"]["latestVersion"]["metadataBlocks"]["citation"]["fields"]
+    fields.append(
+        {
+            "typeName": "dsDescription",
+            "value": [
+                {"dsDescriptionValue": {"value": "First part."}},
+                {"dsDescriptionValue": {"value": "Second part."}},
+            ],
+        }
+    )
+
+    z = parse_record("https://zenodo.org/api/records/7826073", zenodo)
+    f = parse_record("https://api.figshare.com/v2/articles/1", figshare)
+    d = parse_record(
+        "https://dataverse.harvard.edu/api/datasets/:persistentId/?persistentId=x", dataverse
+    )
+
+    assert {x.record_abstract for x in z} == {"Cloud trails"}
+    assert {x.record_abstract for x in f} == {"Plant data"}
+    assert {x.record_abstract for x in d} == {"First part. Second part."}
+
+
+def test_a_record_without_a_description_has_an_empty_abstract() -> None:
+    files = parse_record("https://zenodo.org/api/records/7826073", fixture("zenodo_record.json"))
+
+    assert {f.record_abstract for f in files} == {""}

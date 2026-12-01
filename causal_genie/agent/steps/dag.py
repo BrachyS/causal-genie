@@ -84,8 +84,10 @@ def exposure_causes(edges: list[DagEdge], exposure: str) -> set[str]:
 
 
 def citable_claims(state: RunState) -> list[Claim]:
-    """The ledger claims an edge may cite: quote found in the source and judged to support."""
-    return [c for c in state.claims if c.status == "documented"]
+    """The ledger claims an edge may cite: quote found in the source and judged to support.
+    A study's definition of its outcome or exposure says nothing about causes, so it is not
+    one (it backs mapping cutoffs instead)."""
+    return [c for c in state.claims if c.status == "documented" and c.kind != "definition"]
 
 
 def break_cycles(edges: list[DagEdge], question: tuple[str, str]) -> list[DagEdge]:

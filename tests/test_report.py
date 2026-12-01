@@ -9,6 +9,7 @@ from causal_genie.agent.state import (
     DesignCheck,
     Download,
     LookupCall,
+    Mapping,
     Query,
     ReportDraft,
     ResearchPlan,
@@ -629,3 +630,26 @@ def test_data_used_names_the_study_the_data_comes_from(estimated_state) -> None:
 
     assert "data of the study https://doi.org/10.1213/ane.0b013e318299a650" in report
     assert "10.1213/ane.0b013e318299a650" in ledger_entries(estimated_state)["F-data"]
+
+
+def test_a_refused_cutoff_is_shown_with_the_data_and_given_to_the_writer(estimated_state) -> None:
+    why = "licorice_gargle: cutoff refused: 0.5 cites no documented study definition"
+    estimated_state.mapping = Mapping(nodes=[], unit=None, time=None, refused=[why])
+
+    assert f"- Not used: {why}" in write_report(estimated_state)
+    assert why in ledger_entries(estimated_state)["F-mapping"]
+
+
+def test_an_experiment_says_its_levels_were_set_and_which_rows_were_held(estimated_state) -> None:
+    estimated_state.mapping = Mapping(nodes=[], unit=None, time=None, hold={"temperature": 14})
+    estimated_state.adjustment = Adjustment(adjust_for=[], missing=[], randomized=True)
+    estimated_state.design = DesignCheck(
+        design="experiment", estimable=True, key_assumption="k", estimand="ATE", check="c",
+        reasons=["r"],
+    )  # fmt: skip
+
+    report = write_report(estimated_state)
+
+    assert "the researchers set the exposure levels" in report
+    assert "Data are randomized" not in report
+    assert "- Rows kept: temperature = 14" in report

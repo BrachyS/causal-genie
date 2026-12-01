@@ -106,6 +106,11 @@ def node_values(df: pd.DataFrame, m: NodeMapping) -> pd.Series:
         # yes if any score is above; no only if every score is there; else missing
         return above.astype(int).where(above | scores.notna().all(axis=1))
     column = df[m.columns[0]]
+    if m.control is not None:  # the paper's experiment: control level vs treatment levels
+        values = pd.to_numeric(column, errors="coerce")
+        control = values == m.control
+        treated = values.isin(m.treatments)
+        return treated.astype(int).where(control | treated)
     if m.derive == "equals":
         return equals(column, m)
     return column.astype(str).where(column.notna()) if m.categorical else column
@@ -130,7 +135,10 @@ def equals(column: pd.Series, m: NodeMapping) -> pd.Series:
 
 def node_table(df: pd.DataFrame, mapping: Mapping) -> pd.DataFrame:
     """The analysis table: one column per mapped node (named after it), plus a panel's unit
-    and time columns. Unmapped nodes are left out; missing values stay missing."""
+    and time columns. Unmapped nodes are left out; missing values stay missing. Only rows at
+    the `hold` values are kept (an experiment's other set factors at their control value)."""
+    for column, value in mapping.hold.items():
+        df = df[pd.to_numeric(df[column], errors="coerce") == value]
     table = pd.DataFrame({m.node: node_values(df, m) for m in mapping.nodes if m.columns})
     for column in (mapping.unit, mapping.time):
         if column is not None:

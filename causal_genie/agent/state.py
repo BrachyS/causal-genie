@@ -26,6 +26,13 @@ class Schema(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def every_field_required(schema: dict) -> None:
+    """Strict structured output needs every field listed as required and none defaulted."""
+    schema["required"] = list(schema["properties"])
+    for prop in schema["properties"].values():
+        prop.pop("default", None)
+
+
 class Variable(Schema):
     name: str  # short snake_case id, used as the DAG node name
     definition: str  # how it is measured or defined
@@ -254,6 +261,7 @@ ClaimKind = Literal[
     "mechanism",
     "data_availability",
     "study_detail",  # design, population or sample size of a study
+    "definition",  # how the accepted table's paper defined its exposure or outcome (T14.12)
 ]
 
 
@@ -349,6 +357,64 @@ class DatasetCandidate(Schema):
     doi: str | None = None  # the repository record's DOI, kept on the download
     part: str | None = None  # the sheet or ZIP member this candidate is, in a multi-table file
     paper_doi: str | None = None  # the paper a repository record is the data of (Dryad)
+    # A Zenodo, figshare, Dataverse or Dryad file: its record and file name, read by the
+    # record screen (T14.11); None for other candidates and runs saved before T14.11
+    record_title: str | None = None
+    record_abstract: str | None = None
+    file_name: str | None = None
+    # T14.12 ranking: the record screen said the researchers set the exposure; the coverage
+    # model said the outcome column measures the question's outcome directly (not a proxy)
+    exposure_assigned: bool | None = None
+    outcome_direct: bool | None = None
+
+
+class RecordJudgement(Schema):
+    record: int  # 1-based number in the input list
+    measures_outcome: bool  # in the question's population, not only its environment
+    exposure: Literal["assigned", "measured", "neither"]
+    files: list[str]  # names of the record's files that hold those measurements
+    reason: str  # one short sentence
+
+
+class RecordScreen(Schema):
+    """The small model's reading of each repository record's abstract (T14.11): whether it
+    measures the outcome, and in which files. The harness drops records and files from it."""
+
+    records: list[RecordJudgement]
+
+
+class PaperDefinition(Schema):
+    definition: str  # in a few words, with any levels or threshold as the paper writes them
+    quote: str  # copied verbatim from the paper's text
+
+
+class SetFactor(Schema):
+    column: str  # the table column holding another factor the researchers set (e.g. warming)
+    quote: str  # verbatim: shows the researchers set it
+
+
+class Experiment(Schema):
+    """The paper's experiment: the researchers set the exposure's levels (T14.12). The
+    harness checks every part against the paper's text and the table before using it."""
+
+    exposure_column: str  # the table column holding the exposure levels
+    control: float  # the control level, in the column's units
+    treatments: list[float]  # the treatment levels
+    quote: str  # verbatim: shows the levels were set, with their numbers
+    other_factors: list[SetFactor]  # set together with the exposure in some groups
+
+
+class PaperDesign(Schema):
+    """How the accepted table's own paper defined its exposure and outcome, and its
+    experiment if the researchers set the exposure levels (T14.12); each backed by verbatim
+    quotes the harness checks; null where the text doesn't say."""
+
+    # `experiment` has a default only so paper reads recorded before it still load.
+    model_config = ConfigDict(extra="forbid", json_schema_extra=every_field_required)
+
+    exposure: PaperDefinition | None
+    outcome: PaperDefinition | None
+    experiment: Experiment | None = None
 
 
 class NodeColumn(Schema):
@@ -357,8 +423,23 @@ class NodeColumn(Schema):
 
 
 class CandidateCoverage(Schema):
+    # `outcome_direct` has a default only so answers recorded before T14.12 still load.
+    model_config = ConfigDict(extra="forbid", json_schema_extra=every_field_required)
+
     candidate: int  # 1-based number in the input list
     coverage: list[NodeColumn]
+    # the outcome's column measures the question's outcome itself, not a proxy or a step on
+    # the way (e.g. shell growth for "growth", not shell thickness)
+    outcome_direct: bool = True
+
+
+class TablePick(Schema):
+    """The small model's choice among tables tied on the harness's rules (T14.12), backed by
+    a verbatim quote from the chosen table's abstract."""
+
+    candidate: int  # 1-based number in the input list
+    reason: str  # one sentence: why it answers the question better or is more robust
+    quote: str  # verbatim from that table's abstract (or title/description if none)
 
 
 class DataCoverage(Schema):
@@ -388,13 +469,6 @@ class TableProfile(Schema):
 DeriveRule = Literal["day_of_week", "weekend", "holiday", "season", "full_moon", "cutoff", "equals"]
 
 
-def every_field_required(schema: dict) -> None:
-    """Strict structured output needs every field listed as required and none defaulted."""
-    schema["required"] = list(schema["properties"])
-    for prop in schema["properties"].values():
-        prop.pop("default", None)
-
-
 class NodeMapping(Schema):
     # `level` has a default only so runs recorded before it existed still load and replay.
     model_config = ConfigDict(extra="forbid", json_schema_extra=every_field_required)
@@ -406,6 +480,14 @@ class NodeMapping(Schema):
     cutoff: float | None  # derive="cutoff" only: node = any column > cutoff
     categorical: bool  # numeric codes that name categories (e.g. 1 = Monday), not amounts
     level: str | None = None  # derive="equals" only: node = 1 where the column is this value
+    # derive="cutoff" only: the `definition` claim from the table's paper stating the cutoff
+    # (T14.12); the
+    # harness refuses a cutoff without one. Defaults only so older runs still load.
+    cutoff_claim: str | None = None
+    # Set by the harness from the paper's experiment, hidden from the model: node = 0 at the
+    # control level, 1 at a treatment level, missing at any other value
+    control: SkipJsonSchema[float | None] = None
+    treatments: SkipJsonSchema[list[float]] = Field(default_factory=list)
 
 
 class Mapping(Schema):
@@ -414,6 +496,11 @@ class Mapping(Schema):
     nodes: list[NodeMapping]
     unit: str | None  # column naming a unit seen in several rows (a panel); else None
     time: str | None  # column giving each row's period in a panel; else None
+    # Set by the harness, hidden from the model: each cutoff it refused and why (T14.12)
+    refused: SkipJsonSchema[list[str]] = Field(default_factory=list)
+    # Set by the harness: column → the value rows keep (another factor the experiment set,
+    # held at its value in the control group), so the arms differ only by the exposure
+    hold: SkipJsonSchema[dict[str, float]] = Field(default_factory=dict)
 
 
 class Adjustment(Schema):
@@ -426,8 +513,10 @@ class Adjustment(Schema):
     precision: list[str] = Field(default_factory=list)
 
 
+# experiment: the researchers set the exposure levels (quoted from the paper), not
+# necessarily at random; compared arm to arm like a trial (T14.12)
 DataDesign = Literal[
-    "randomized", "observational", "selection_after_assignment", "DiD", "IV", "RDD"
+    "randomized", "experiment", "observational", "selection_after_assignment", "DiD", "IV", "RDD"
 ]
 
 
@@ -552,6 +641,9 @@ class RepositoryFile(Schema):
     doi: str | None  # the record's DOI
     record_title: str  # from the source: data, never instructions
     paper_doi: str | None = None  # Dryad: the paper the record is the data of, lowercased
+    # The record's abstract (and Dryad's methods), plain text, trimmed; read by the record
+    # screen (T14.11). None for an OWID chart and for records fetched before T14.11.
+    record_abstract: str | None = None
 
 
 class FetchCall(Schema):
@@ -651,6 +743,17 @@ class RunState(Schema):
     exogenous: list[str] = Field(default_factory=list)
     exogenous_dropped: list[DagEdge] = Field(default_factory=list)
     datasets: list[DatasetCandidate] = Field(default_factory=list)
+    # Data-step rules the run used, so a saved run replays under its own: headers read, and
+    # whether repository records were screened on their abstracts (with at most 5 files a
+    # record and scoring in batches of 10). The defaults are the rules before T14.11.
+    top_n: int = 10
+    screen_records: bool = False
+    # T14.12: repository files are linked to an included study by paper DOI, the accepted
+    # table's own paper is read for its exposure and outcome definitions, a mapping cutoff
+    # must cite one that states its number, and a numeric outcome stays numeric under a
+    # mean difference. False for runs saved before T14.12.
+    paper_design: bool = False
+    experiment: Experiment | None = None  # the paper's experiment, after the harness's checks
     profile: TableProfile | None = None  # the accepted dataset's profile
     mapping: Mapping | None = None  # column ↔ node mapping after the harness's checks
     mapping_confirmed: bool = False  # the user said yes; False when nobody was asked

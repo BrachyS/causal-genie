@@ -3,14 +3,18 @@
 The small model proposes the mapping from column names and summaries only (rows never go to a
 model), starting from data discovery's coverage guess. The harness then checks it: columns
 must exist, derive rules must come from the fixed menu with the inputs they need, and only
-DAG nodes count. The user confirms; with nobody to ask, the mapping is kept but marked
-unconfirmed so the report can say so.
+DAG nodes count. On runs since T14.12 a cutoff must also cite a documented study definition
+that states its number, and a numeric outcome stays numeric when the question asks for a
+mean difference; a refused cutoff leaves the column as is, or the node unmapped. The user
+confirms; with nobody to ask, the mapping is kept but marked unconfirmed so the report can
+say so.
 """
 
 import logging
+import re
 from collections.abc import Callable
 
-from causal_genie.agent.state import Mapping, NodeMapping, RunState
+from causal_genie.agent.state import Claim, Mapping, NodeMapping, RunState
 from causal_genie.agent.steps.data import dag_nodes
 from causal_genie.llm.client import LLMClient
 from causal_genie.log import log_step
@@ -59,10 +63,88 @@ def check_mapping(proposed: Mapping, nodes: list[str], columns: list[str]) -> Ma
     return Mapping(nodes=checked, unit=panel["unit"], time=panel["time"])
 
 
+def definitions(state: RunState) -> dict[str, Claim]:
+    """Ledger claims a cutoff may cite: a definition from the accepted table's own paper
+    (read by the paper step), its quote found in the paper's text."""
+    accepted = next((c for c in state.datasets if c.accepted), None)
+    study = accepted.study_id if accepted else None
+    return {
+        c.id: c
+        for c in state.claims
+        if c.kind == "definition"
+        and c.status == "documented"
+        and c.grounding == "quote_found"
+        and study is not None
+        and c.study_id == study
+    }
+
+
+def states_number(quote: str, number: float) -> bool:
+    """Whether the quote writes `number` (e.g. 0 in "any pain score greater than 0")."""
+    return any(float(n) == number for n in re.findall(r"\d+(?:\.\d+)?", quote.replace(",", "")))
+
+
+def check_cutoffs(mapping: Mapping, state: RunState) -> Mapping:
+    """The mapping with every cutoff the harness can't back refused (T14.12): on the outcome
+    when the question asks for a mean difference, or anywhere when the cited definition is
+    missing or doesn't state the number. Better no cutoff than a guessed one. A refused
+    node keeps its one column as is; an exposure (which must be yes/no) or a node built
+    from several columns is left unmapped. Each refusal is logged."""
+    assert state.query is not None
+    cited = definitions(state)
+    checked, refused = [], []
+    for m in mapping.nodes:
+        claim = cited.get(m.cutoff_claim or "")
+        if m.derive != "cutoff":
+            checked.append(m)
+            continue
+        assert m.cutoff is not None
+        if m.node == state.query.outcome.name and state.query.effect_scale == "mean_difference":
+            problem = "cutoff dropped: the question asks for a mean_difference"
+        elif claim is None:
+            problem = f"cutoff refused: {m.cutoff:g} cites no documented study definition"
+        elif not states_number(claim.quote or "", m.cutoff):
+            problem = f"cutoff refused: {m.cutoff:g} is not in {claim.id}'s quote"
+        else:
+            checked.append(m)
+            continue
+        refused.append(f"{m.node}: {problem} ({source(m)})")
+        log.warning("mapping: %s", refused[-1])
+        if m.node == state.query.exposure.name or len(m.columns) != 1:
+            checked.append(unmapped(m.node))
+        else:
+            checked.append(
+                m.model_copy(update={"derive": None, "cutoff": None, "cutoff_claim": None})
+            )
+    return mapping.model_copy(update={"nodes": checked, "refused": refused})
+
+
+def experiment_exposure(mapping: Mapping, state: RunState) -> Mapping:
+    """The mapping with the exposure set by the paper's experiment (control level vs its
+    treatment levels), not by the model: the harness checked the levels against the paper."""
+    assert state.query is not None and state.experiment is not None
+    e = state.experiment
+    exposure = NodeMapping(
+        node=state.query.exposure.name,
+        columns=[e.exposure_column],
+        derive=None,
+        cutoff=None,
+        categorical=False,
+        control=e.control,
+        treatments=e.treatments,
+    )
+    log.info("mapping: %s set by the paper's experiment: %s", exposure.node, source(exposure))
+    nodes = [exposure if m.node == exposure.node else m for m in mapping.nodes]
+    return mapping.model_copy(update={"nodes": nodes})
+
+
 def source(m: NodeMapping) -> str:
     """Where a node's values come from, e.g. `pain > 0` or `full_moon(date)`."""
     if not m.columns:
         return "(not in the table)"
+    if m.control is not None:
+        treated = ", ".join(f"{t:g}" for t in m.treatments)
+        return f"{m.columns[0]}: {m.control:g} (control) vs {treated}"
     if m.derive == "cutoff":
         if len(m.columns) == 1:
             return f"{m.columns[0]} > {m.cutoff:g}"
@@ -103,9 +185,19 @@ def map_columns(
         f"Earlier coverage guess:\n{guess}\n\n"
         f"Table: {accepted.title}, {state.profile.rows} rows\nColumns:\n{columns}"
     )
+    if state.paper_design:
+        cited = "\n".join(f"- {c.id}: {c.quote}" for c in definitions(state).values())
+        user += (
+            f"\n\nEffect scale: {state.query.effect_scale}\n"
+            f"Study definitions a cutoff may cite:\n{cited or '(none: give no cutoff)'}"
+        )
     with log_step("map", nodes=nodes, table=accepted.url) as rec:
         proposed = llm.complete("small", "map", user, Mapping)
         mapping = check_mapping(proposed, nodes, [c.name for c in state.profile.columns])
+        if state.paper_design:
+            mapping = check_cutoffs(mapping, state)
+        if state.experiment is not None:
+            mapping = experiment_exposure(mapping, state)
         rec["output"] = mapping.model_dump()
     if ask is None:
         log.warning("mapping not confirmed: no user to ask")

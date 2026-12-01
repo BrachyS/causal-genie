@@ -14,7 +14,7 @@ import pytest
 from conftest import FIXTURES
 from tavily import TavilyClient
 
-from causal_genie.agent.state import DagEdge, DatasetCandidate, RunState
+from causal_genie.agent.state import DagEdge, DatasetCandidate, RepositoryFile, RunState
 from causal_genie.agent.steps import data
 from causal_genie.agent.steps.data import (
     TOP_N,
@@ -1004,3 +1004,293 @@ def test_pick_keeps_the_paper_doi_on_the_download(http, served, sample_state, tm
     data.pick(sample_state, dl.Fetcher(client), tmp_path, max_downloads=3)
 
     assert sample_state.downloads[0].paper_doi == "10.1111/gcb.17048"
+
+
+# --- Record screen before choosing tables (T14.11) ---
+
+ABALONE = "Red abalone growth under ocean acidification"
+ABALONE_FILES = ["F1_Weights_Lengths_2019.csv", "ORA_Chemistry_2019.csv"]
+SEAWATER = "Seawater carbonate chemistry at Bodega Marine Lab"
+
+
+def record_file(record: str, name: str, abstract: str = "", doi: str | None = None):
+    """A data file of a repository record, as a candidate (the screen reads the record)."""
+    f = RepositoryFile(
+        name=name,
+        url=f"https://datadryad.org/api/v2/files/{abs(hash((record, name)))}/download",
+        format=".csv",
+        bytes=100,
+        license="CC0",
+        doi=doi or f"10.5061/dryad.{abs(hash(record))}",
+        record_title=record,
+        record_abstract=abstract,
+    )
+    return data.repository_candidate(f, "repository", "", "")
+
+
+def judged(*records: dict) -> str:
+    """Record-screen model output: one judgement per record, in input order."""
+    base = {"exposure": "assigned", "files": [], "reason": ""}
+    return json.dumps({"records": [base | {"record": i} | r for i, r in enumerate(records, 1)]})
+
+
+def test_a_water_chemistry_record_is_dropped_with_the_models_reason(make_llm, sample_state) -> None:
+    cands = [record_file(SEAWATER, "pH_2019.csv", "Hourly pH and pCO2 of seawater.")]
+    reason = "measures seawater chemistry, not shell growth"
+    llm, fake = make_llm([judged({"measures_outcome": False, "reason": reason})])
+
+    data.screen_records(cands, sample_state, llm)
+
+    assert cands[0].rejected_reason == f"record screen: does not measure sore_throat ({reason})"
+    user = fake.requests[0]["messages"][1]["content"]
+    assert SEAWATER in user and "Hourly pH and pCO2" in user and "pH_2019.csv" in user
+
+
+def test_red_abalone_record_keeps_its_growth_file_and_drops_its_chemistry_file(
+    make_llm, sample_state
+) -> None:
+    cands = [
+        record_file(ABALONE, name, "Juvenile red abalone reared at pH 7.6")
+        for name in ABALONE_FILES
+    ]
+    llm, _ = make_llm([judged({"measures_outcome": True, "files": [ABALONE_FILES[0]]})])
+
+    data.screen_records(cands, sample_state, llm)
+
+    growth, chemistry = cands
+    assert growth.rejected_reason is None
+    assert chemistry.rejected_reason == "record screen: not a file the outcome is measured in"
+
+
+def test_records_are_screened_in_one_call_and_an_unjudged_record_is_rejected(
+    make_llm, sample_state
+) -> None:
+    cands = [
+        record_file(ABALONE, ABALONE_FILES[0]),
+        record_file(ABALONE, ABALONE_FILES[1]),
+        record_file(SEAWATER, "pH_2019.csv"),
+    ]
+    llm, fake = make_llm([judged({"measures_outcome": True, "files": ABALONE_FILES})])
+
+    data.screen_records(cands, sample_state, llm)
+
+    assert len(fake.requests) == 1
+    assert [c.rejected_reason for c in cands] == [None, None, "record screen: not judged"]
+
+
+def test_a_seven_file_record_takes_at_most_five_header_slots() -> None:
+    big = [record_file("Big record", f"f{i}.csv") for i in range(7)]
+    other = record_file("Other record", "g.csv")
+
+    kept = data.cap_per_record([*big, other])
+
+    assert kept == [*big[:5], other]
+    assert {c.rejected_reason for c in big[5:]} == {"over 5 files of one record for header reads"}
+
+
+def test_new_runs_read_twenty_headers_scored_in_batches_of_ten(
+    run_find, served, http, sample_state
+) -> None:
+    rows = [("medicaldata", f"licorice_{i:02d}", "Licorice gargle trial") for i in range(22)]
+    served[data.RDATASETS_INDEX] = index_csv(*rows)
+    for _, item, _ in rows:
+        served[f"{RD}/csv/medicaldata/{item}.csv"] = TRIAL_CSV
+    sample_state.top_n, sample_state.screen_records = TOP_N, True
+
+    found, state, fake = run_find([coverage(*[FULL] * 10), coverage(*[FULL] * 10)])
+
+    assert found is not None
+    assert [r["messages"][1]["content"].count("\n   URL:") for r in fake.requests] == [10, 10]
+    outside = [c for c in state.datasets if "outside the top 20" in (c.rejected_reason or "")]
+    assert len(outside) == 2  # the paper's own link plus 22 index tables, minus 20
+
+
+def test_old_runs_keep_ten_headers_and_no_record_screen(
+    make_llm, fake_tavily, dryad_served, http, sample_state, tmp_path
+) -> None:
+    assert (sample_state.top_n, sample_state.screen_records) == (10, False)  # a pre-T14.11 run
+    llm, fake = make_llm([coverage(*[FULL] * 10)])
+
+    find_data(
+        sample_state, llm, Searcher(cast(TavilyClient, fake_tavily)), dryad_fetcher(http), tmp_path
+    )
+
+    assert len(fake.requests) == 1  # data coverage only
+    assert "record screen" not in json.dumps([c.rejected_reason for c in sample_state.datasets])
+
+
+def test_find_data_screens_the_dryad_record_before_reading_headers(
+    make_llm, fake_tavily, dryad_served, http, sample_state, tmp_path
+) -> None:
+    dryad_served[DRYAD_DATASET] = dryad_record("10.1213/ane.0b013e318299a650")  # s1's data
+    sample_state.top_n, sample_state.screen_records = TOP_N, True
+    screen = judged({"measures_outcome": True, "files": ["raw_data_leaves.csv"]})
+    llm, fake = make_llm([screen, coverage(*[FULL] * 10)])
+
+    find_data(
+        sample_state, llm, Searcher(cast(TavilyClient, fake_tavily)), dryad_fetcher(http), tmp_path
+    )
+
+    dryad = [c for c in sample_state.datasets if c.doi == "10.5061/dryad.4b8gthtrz"]
+    kept = [c for c in dryad if "record screen" not in (c.rejected_reason or "")]
+    assert [c.title.rsplit(": ", 1)[1] for c in kept] == ["raw_data_leaves.csv"]
+    assert "raw_location_data.csv" in fake.requests[0]["messages"][1]["content"]
+    assert "raw_location_data.csv" not in fake.requests[1]["messages"][1]["content"]
+
+
+# --- Link any repository file to its paper's study (T14.12 e) ---
+
+
+def test_a_file_found_by_web_search_is_linked_to_the_study_whose_data_it_is(
+    sample_state,
+) -> None:
+    sample_state.paper_design = True
+    found = make(
+        "https://datadryad.org/api/v2/files/1/download", paper_doi="10.1213/ane.0b013e318299a650"
+    )
+    other = make(LICORICE, paper_doi="10.1111/gcb.17048")
+
+    data.link_to_studies([found, other], sample_state)
+
+    assert (found.study_id, other.study_id) == ("s1", None)
+
+
+# --- Rank tables by fit, ties to a model reading the abstracts (T14.12 f) ---
+
+CONFOUNDED = [
+    DagEdge(source="licorice_gargle", target="sore_throat", claim_ids=["c1"]),
+    DagEdge(source="smoking", target="licorice_gargle", claim_ids=["c1"]),
+    DagEdge(source="smoking", target="sore_throat", claim_ids=["c1"]),
+    DagEdge(source="licorice_gargle", target="mucosa", claim_ids=["c1"]),  # a mediator
+    DagEdge(source="mucosa", target="sore_throat", claim_ids=["c1"]),
+]
+
+
+def fitted(name: str, covers: tuple[str, ...], direct: bool = True, **changes) -> DatasetCandidate:
+    """A scored, usable candidate covering exposure, outcome and the given other nodes."""
+    nodes = ("licorice_gargle", "sore_throat", "smoking", "mucosa")
+    c = make(f"{RD}/csv/x/{name}.csv", title=f"{name} data", **changes)
+    c.coverage = {
+        n: (n if n in ("licorice_gargle", "sore_throat", *covers) else None) for n in nodes
+    }
+    c.score = sum(v is not None for v in c.coverage.values()) / len(nodes)
+    c.outcome_direct = direct
+    return c
+
+
+@pytest.fixture
+def fit_state(sample_state: RunState) -> RunState:
+    sample_state.paper_design = True
+    sample_state.edges = CONFOUNDED
+    return sample_state
+
+
+def ranked(state: RunState) -> list[str]:
+    return [c.title.split()[0] for c in sorted(state.datasets, key=lambda c: c.rank or 99)]
+
+
+def test_a_direct_outcome_beats_a_wider_table_with_a_proxy_outcome(make_llm, fit_state) -> None:
+    fit_state.datasets = [
+        fitted("proxy", ("smoking", "mucosa"), direct=False),
+        fitted("direct", ("smoking",)),
+    ]
+    llm, fake = make_llm([])
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert ranked(fit_state) == ["direct", "proxy"]
+    assert fake.requests == []  # no tie, no model call
+
+
+def test_an_experiment_or_the_data_of_a_paper_in_the_evidence_comes_first(
+    make_llm, fit_state
+) -> None:
+    fit_state.datasets = [
+        fitted("survey", ("smoking", "mucosa")),
+        fitted("tanks", (), exposure_assigned=True),
+        fitted("trial", (), study_id="s1"),
+    ]
+    llm, _ = make_llm([pick(2, "q")])  # tanks and trial tie on rules 1-4
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert ranked(fit_state)[2] == "survey"
+
+
+def test_a_table_with_the_confounder_beats_one_covering_only_a_mediator(
+    make_llm, fit_state
+) -> None:
+    fit_state.datasets = [fitted("mediator", ("mucosa",)), fitted("confounder", ("smoking",))]
+    llm, _ = make_llm([])
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert ranked(fit_state) == ["confounder", "mediator"]
+
+
+ABSTRACT_A = "Mussels were reared for 9 months at four set pCO2 levels; shell growth was measured."
+ABSTRACT_B = "Shell thickness was surveyed across sites along a natural pH gradient."
+
+
+def pick(candidate: int, quote: str) -> str:
+    return json.dumps({"candidate": candidate, "reason": "set levels", "quote": quote})
+
+
+def tied(fit_state: RunState) -> None:
+    fit_state.datasets = [
+        fitted("survey", ("smoking",), record_title="Survey", record_abstract=ABSTRACT_B),
+        fitted("reared", ("smoking",), record_title="Reared", record_abstract=ABSTRACT_A),
+    ]
+
+
+def test_a_tie_goes_to_the_table_the_model_picks_from_the_abstracts(make_llm, fit_state) -> None:
+    tied(fit_state)
+    llm, fake = make_llm([pick(2, "reared for 9 months at four set pCO2 levels")])
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert ranked(fit_state) == ["reared", "survey"]
+    user = fake.requests[0]["messages"][1]["content"]
+    assert ABSTRACT_A in user and ABSTRACT_B in user and "sore_throat" in user
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (pick(3, "reared for 9 months"), "not one of the tied tables"),
+        (pick(2, "randomized double-blind trial"), "quote not found"),
+        (pick(2, "Shell thickness was surveyed"), "quote not found"),  # the other table's text
+    ],
+)
+def test_a_pick_the_harness_cannot_check_keeps_list_order(
+    make_llm, fit_state, step_logs, answer, why
+) -> None:
+    tied(fit_state)
+    llm, _ = make_llm([answer])
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert ranked(fit_state) == ["survey", "reared"]
+    assert why in step_logs.text
+
+
+def test_the_record_screen_keeps_whether_the_exposure_was_set(make_llm, sample_state) -> None:
+    cands = [record_file(ABALONE, ABALONE_FILES[0])]
+    llm, _ = make_llm([judged({"measures_outcome": True, "files": [ABALONE_FILES[0]]})])
+
+    data.screen_records(cands, sample_state, llm)
+
+    assert cands[0].exposure_assigned is True
+
+
+def test_coverage_scoring_keeps_whether_the_outcome_column_is_direct(
+    make_llm, sample_state
+) -> None:
+    c = make(LICORICE)
+    answer = json.loads(coverage(FULL))
+    answer["candidates"][0]["outcome_direct"] = False
+    llm, _ = make_llm([json.dumps(answer)])
+
+    data.score([c], sample_state, llm)
+
+    assert c.outcome_direct is False

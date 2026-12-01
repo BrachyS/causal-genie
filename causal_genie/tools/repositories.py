@@ -20,6 +20,7 @@ of the paper the data belong to, so the data step can link them to that paper's 
 Not covered: OSF (files sit in nested folders and download from regional storage hosts).
 """
 
+import html
 import logging
 import os
 import re
@@ -69,6 +70,7 @@ DRYAD_TOKEN_URL = f"https://{DRYAD_HOST}/oauth/token"
 DRYAD_RENEW_MARGIN_S = 300  # get a new token this long before the old one expires
 DRYAD_SEARCH_N = 5  # records taken from a Dryad search, best match first
 DRYAD_MAX_PAGES = 20  # a file list longer than this many pages is cut (and logged)
+RECORD_ABSTRACT_CHARS = 1500  # enough for the screen to see what a record measured
 # Dataverse serves ingested tables as tab-separated `.tab` files.
 FORMAT_ALIASES = {".tab": ".tsv"}
 
@@ -190,6 +192,7 @@ def primary_article(dataset: dict) -> str | None:
 def dryad_files(dataset: dict, entries: list[dict]) -> list[RepositoryFile]:
     """Files of a Dryad dataset's latest version; each downloads from the files API."""
     paper_doi = primary_article(dataset)
+    summary = abstract(dataset.get("abstract"), dataset.get("methods"))
     return [
         RepositoryFile(
             name=f["path"],
@@ -200,9 +203,27 @@ def dryad_files(dataset: dict, entries: list[dict]) -> list[RepositoryFile]:
             doi=dataset["identifier"].removeprefix("doi:"),
             record_title=dataset["title"],
             paper_doi=paper_doi,
+            record_abstract=summary,
         )
         for f in entries
     ]
+
+
+def plain_text(text: str | None) -> str:
+    """Record text from a metadata API (often HTML) as one line of plain text."""
+    no_tags = re.sub(r"<[^>]*>", " ", text or "")
+    return " ".join(html.unescape(no_tags).split())
+
+
+def abstract(description: str | None, methods: str | None = None) -> str:
+    """A record's description (and methods, when the site gives them), as plain text cut to
+    `RECORD_ABSTRACT_CHARS`: what the record screen reads to judge what was measured."""
+    text = plain_text(description)
+    if body := plain_text(methods):
+        text = f"{text} Methods: {body}".strip()
+    if len(text) > RECORD_ABSTRACT_CHARS:
+        text = text[:RECORD_ABSTRACT_CHARS].rstrip() + "…"
+    return text
 
 
 def file_format(name: str) -> str:
@@ -266,6 +287,7 @@ def zenodo_files(body: dict) -> list[RepositoryFile]:
             license=license,
             doi=body.get("doi"),
             record_title=meta["title"],
+            record_abstract=abstract(meta.get("description")),
         )
         for f in body.get("files", [])
     ]
@@ -283,6 +305,7 @@ def figshare_files(body: dict) -> list[RepositoryFile]:
             license=license,
             doi=body.get("doi"),
             record_title=body["title"],
+            record_abstract=abstract(body.get("description")),
         )
         for f in body.get("files", [])
         if not f.get("is_link_only")
@@ -298,14 +321,14 @@ def dataverse_files(data: dict) -> list[RepositoryFile]:
     if isinstance(license, dict):
         license = license.get("name")
     doi = data.get("persistentUrl", "").removeprefix("https://doi.org/") or None
-    title = next(
-        (
-            f["value"]
-            for f in version.get("metadataBlocks", {}).get("citation", {}).get("fields", [])
-            if f.get("typeName") == "title"
-        ),
-        doi or "",
-    )
+    fields = version.get("metadataBlocks", {}).get("citation", {}).get("fields", [])
+    title = next((f["value"] for f in fields if f.get("typeName") == "title"), doi or "")
+    descriptions = [
+        d.get("dsDescriptionValue", {}).get("value", "")
+        for f in fields
+        if f.get("typeName") == "dsDescription"
+        for d in f.get("value", [])
+    ]
     return [
         RepositoryFile(
             name=f["dataFile"]["filename"],
@@ -315,6 +338,7 @@ def dataverse_files(data: dict) -> list[RepositoryFile]:
             license=license,
             doi=doi,
             record_title=title,
+            record_abstract=abstract(" ".join(descriptions)),
         )
         for f in version.get("files", [])
         if not f.get("restricted")

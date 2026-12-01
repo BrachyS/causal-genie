@@ -668,3 +668,11 @@ def test_edges_dropped_into_an_exogenous_node_are_not_checked(
     build_dag(black_friday_state, llm)
 
     assert "-> age" not in fake.requests[1]["messages"][1]["content"]
+
+
+def test_a_study_definition_never_backs_an_edge(sample_state: RunState) -> None:
+    first = sample_state.claims[0]
+    definition = first.model_copy(update={"id": "s1-outcome_definition", "kind": "definition"})
+    sample_state.claims = [first, definition]
+
+    assert [c.id for c in dag.citable_claims(sample_state)] == [first.id]

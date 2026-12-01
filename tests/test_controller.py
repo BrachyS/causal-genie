@@ -36,11 +36,25 @@ INDEX = (
 CSV = (
     b"rownames,treat,pacu30min_throatPain\n1,0,3\n2,0,1\n3,0,0\n4,0,2\n5,1,0\n6,1,4\n7,1,0\n8,1,\n"
 )
-PAPER = "A randomized, double-blind trial. Sore throat at 30 minutes was 24% with licorice."
+PAPER = (
+    "A randomized, double-blind trial. Sore throat at 30 minutes was 24% with licorice. "
+    "Sore throat was defined as any throat pain score greater than 0."
+)
 DESIGN_QUOTE = [{"field": "design", "text": "A randomized, double-blind trial"}]
+DEFINITION = f"{STUDY}-outcome_definition"  # what the outcome's cutoff cites (T14.12)
 
 READ = extraction(quotes=DESIGN_QUOTE, data_link=LICORICE_DOCS)  # the D1 trial, with data link
 SUPPORTED = json.dumps({"judgments": [{"claim_id": f"{STUDY}-design", "support": "supports"}]})
+# the paper step reads the trial's page for how it defined sore throat (T14.12)
+PAPER_READ = json.dumps(
+    {
+        "exposure": None,
+        "outcome": {
+            "definition": "any throat pain score above 0",
+            "quote": "Sore throat was defined as any throat pain score greater than 0.",
+        },
+    }
+)
 DAG = proposal(("licorice_gargle", "sore_throat", []))  # only the question edge: no extra round
 COVERED = json.dumps(
     {
@@ -75,7 +89,12 @@ def mapping(exposure: dict, outcome: dict) -> str:
 
 MAPPED = mapping(
     {"columns": ["treat"]},
-    {"columns": ["pacu30min_throatPain"], "derive": "cutoff", "cutoff": 0},
+    {
+        "columns": ["pacu30min_throatPain"],
+        "derive": "cutoff",
+        "cutoff": 0,
+        "cutoff_claim": DEFINITION,
+    },
 )
 # report model output: one summary sentence citing the verdict
 PROSE = json.dumps(
@@ -85,7 +104,15 @@ PROSE = json.dumps(
         "limitations": [],
     }
 )
-D1_CALLS = [READ, SUPPORTED, DAG, COVERED, MAPPED, PROSE]  # after route, frame and the round-1 plan
+D1_CALLS = [
+    READ,
+    SUPPORTED,
+    DAG,
+    COVERED,
+    PAPER_READ,
+    MAPPED,
+    PROSE,
+]  # after route, frame and the round-1 plan
 
 
 def routed(causal: bool) -> str:
@@ -107,6 +134,12 @@ class TrialTavily(FakeTavily):
         found = super().search(query, **kwargs)
         found["results"][0]["content"] = PAPER
         return found
+
+    page = PAPER  # what the paper step reads; a test may swap in another paper
+
+    def extract(self, urls: list[str], **kwargs) -> dict:
+        self.requests.append({"urls": urls, **kwargs})
+        return {"results": [{"url": urls[0], "raw_content": self.page}]}
 
 
 @pytest.fixture
@@ -186,6 +219,7 @@ def test_d1_runs_end_to_end_and_saves_the_run(run_live, framed, round_plan, tmp_
         "check_support",
         "dag",
         "data_coverage",
+        "paper_design",
         "map",
         "report",
     ]
@@ -206,7 +240,8 @@ def test_trial_data_without_a_documented_design_is_analyzed_as_observational(
     undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)  # no design quote, no check
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, MAPPED, PROSE]
+        D1,
+        [routed(True), framed, round_plan, undocumented, DAG, COVERED, PAPER_READ, MAPPED, PROSE],
     )
 
     assert state.verdict == "estimated"
@@ -232,7 +267,17 @@ def test_a_mapped_column_that_is_all_missing_is_left_out_of_the_estimate(
 
     state = run_live(
         D1,
-        [routed(True), framed, round_plan, undocumented, dag, COVERED, json.dumps(mapped), PROSE],
+        [
+            routed(True),
+            framed,
+            round_plan,
+            undocumented,
+            dag,
+            COVERED,
+            PAPER_READ,
+            json.dumps(mapped),
+            PROSE,
+        ],
     )
 
     assert state.verdict == "estimated"
@@ -253,7 +298,8 @@ def test_a_text_exposure_is_coded_by_the_level_the_mapping_names(
     )
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, mapped, PROSE]
+        D1,
+        [routed(True), framed, round_plan, undocumented, DAG, COVERED, PAPER_READ, mapped, PROSE],
     )
 
     assert state.verdict == "estimated"
@@ -274,7 +320,8 @@ def test_an_exposure_that_is_not_yes_no_gives_no_estimate_instead_of_crashing(
     undocumented = extraction(quotes=[], data_link=LICORICE_DOCS)
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, MAPPED, PROSE]
+        D1,
+        [routed(True), framed, round_plan, undocumented, DAG, COVERED, PAPER_READ, MAPPED, PROSE],
     )
 
     assert state.results == []
@@ -301,7 +348,9 @@ def test_user_is_asked_about_randomization_for_a_text_exposure_coded_by_level(
         return "yes"
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, mapped, PROSE], ask=ask
+        D1,
+        [routed(True), framed, round_plan, undocumented, DAG, COVERED, PAPER_READ, mapped, PROSE],
+        ask=ask,
     )
 
     assert "randomly assigned" in asked[-1]
@@ -317,7 +366,9 @@ def test_user_can_say_assignment_was_random(run_live, framed, round_plan) -> Non
         return "yes"
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, undocumented, DAG, COVERED, MAPPED, PROSE], ask=ask
+        D1,
+        [routed(True), framed, round_plan, undocumented, DAG, COVERED, PAPER_READ, MAPPED, PROSE],
+        ask=ask,
     )
 
     assert state.design is not None and state.design.design == "randomized"
@@ -349,7 +400,19 @@ def test_selection_after_assignment_gives_a_study_plan(
     d4_mapping = mapping({"columns": ["new_flow"]}, {"columns": ["activated_7d"]})
 
     state = run_live(
-        D1, [routed(True), framed, round_plan, READ, SUPPORTED, DAG, covered, d4_mapping, PROSE]
+        D1,
+        [
+            routed(True),
+            framed,
+            round_plan,
+            READ,
+            SUPPORTED,
+            DAG,
+            covered,
+            PAPER_READ,
+            d4_mapping,
+            PROSE,
+        ],
     )
 
     assert state.verdict == "study_plan"
@@ -434,6 +497,7 @@ def test_each_step_and_research_round_is_timed_in_order(
         "research round 1",
         "dag",
         "data",
+        "paper",
         "map",
         "estimate",
         "report",
@@ -656,3 +720,103 @@ def test_cli_replay_runs_offline_without_keys(
     assert live.report is not None
     out = capsys.readouterr().out
     assert out.replace(replayed.name, "") == live.report.replace(live.run_id, "")
+
+
+def test_new_runs_use_the_t14_11_data_rules(run_live, framed, round_plan) -> None:
+    state = run_live(D1, [routed(True), framed, round_plan, *D1_CALLS])
+
+    assert (state.top_n, state.screen_records, state.paper_design) == (20, True, True)
+
+
+def test_a_run_saved_before_t14_11_replays_under_its_own_data_rules(
+    run_live, framed, round_plan, prompts_dir: Path, tmp_path: Path, monkeypatch
+) -> None:
+    old_rules = {"top_n": 10, "screen_records": False, "paper_design": False}
+    live = run_live(D1, [routed(True), framed, round_plan, *D1_CALLS], **old_rules)
+    path = tmp_path / "runs" / live.run_id / "state.json"
+    old = json.loads(path.read_text())
+    del old["top_n"], old["screen_records"], old["paper_design"]  # as saved before T14.11
+    path.write_text(json.dumps(old))
+    monkeypatch.setattr(controller, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(controller, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(controller, "load_dotenv", lambda: None)
+    monkeypatch.setattr(controller, "setup_logging", lambda: None)
+    real_replay = LLMClient.from_replay
+    monkeypatch.setattr(
+        LLMClient, "from_replay", lambda calls: real_replay(calls, prompts_dir=prompts_dir)
+    )
+    monkeypatch.setenv("CG_REPLAY", "1")
+
+    controller.main([D1])
+
+    (replayed,) = [p for p in (tmp_path / "runs").iterdir() if p.name != live.run_id]
+    state = RunState.load(replayed / "state.json")
+    assert (state.top_n, state.screen_records, state.paper_design) == (10, False, False)
+
+
+# --- An experiment whose levels the researchers set (T14.12 b, c) ---
+
+# Aragonite thickness (mm) of 4 mussel shells per treatment, from the Dryad data of
+# doi:10.1002/ece3.1756: pCO2 380 (control), 550, 750, 1000 μatm at 14 °C; 750 and 1000 at 16 °C.
+MUSSELS = {
+    (380, 14): [0.13, 0.16, 0.16, 0.20],
+    (550, 14): [0.06, 0.05, 0.09, 0.07],
+    (750, 14): [0.16, 0.12, 0.07, 0.12],
+    (1000, 14): [0.22, 0.18, 0.21, 0.14],
+    (750, 16): [0.08, 0.10, 0.08, 0.10],
+    (1000, 16): [0.08, 0.13, 0.06, 0.09],
+}
+MUSSEL_CSV = "co2,temperature,aragonite\n" + "".join(
+    f"{co2},{temp},{y}\n" for (co2, temp), ys in MUSSELS.items() for y in ys
+)
+MUSSEL_PAPER = (
+    "Mussels were cultured for 9 months under ocean acidification and increasing temperatures "
+    "(380, 550, 750, 1000 μatm pCO2, and 750, 1000 μatm pCO2 + 2°C). Temperature was raised "
+    "by 2°C in the warmed treatments."
+)
+MUSSEL_DESIGN = json.dumps(
+    {
+        "exposure": None,
+        "outcome": None,
+        "experiment": {
+            "exposure_column": "co2",
+            "control": 380,
+            "treatments": [550, 750, 1000],
+            "quote": "(380, 550, 750, 1000 μatm pCO2, and 750, 1000 μatm pCO2 + 2°C)",
+            "other_factors": [
+                {
+                    "column": "temperature",
+                    "quote": "Temperature was raised by 2°C in the warmed treatments.",
+                }
+            ],
+        },
+    }
+)
+
+
+def test_a_set_level_experiment_compares_control_with_treatments_at_control_temperature(
+    run_live, framed, round_plan, served, tavily
+) -> None:
+    served[LICORICE] = MUSSEL_CSV.encode()
+    tavily.page = MUSSEL_PAPER
+    read = extraction(quotes=[], data_link=LICORICE_DOCS)  # design undocumented: not an RCT
+    covered = COVERED.replace("pacu30min_throatPain", "aragonite").replace("treat", "co2")
+    guessed = mapping(  # the model's own guess: cutoff 750, as in the live run
+        {"columns": ["co2"], "derive": "cutoff", "cutoff": 750},
+        {"columns": ["aragonite"]},
+    )
+
+    state = run_live(
+        D1, [routed(True), framed, round_plan, read, DAG, covered, MUSSEL_DESIGN, guessed, PROSE]
+    )
+
+    assert state.design is not None and state.design.design == "experiment"
+    assert state.mapping is not None and state.mapping.hold == {"temperature": 14}
+    (result,) = state.results
+    out = result.outputs
+    assert (out["n_treated"], out["n_control"]) == (12, 4)  # 550, 750, 1000 at 14 °C vs 380
+    treated = [y for (co2, t), ys in MUSSELS.items() if co2 > 380 and t == 14 for y in ys]
+    expected = sum(treated) / 12 - sum(MUSSELS[(380, 14)]) / 4
+    assert out["estimate"] == pytest.approx(expected)
+    assert out["scale"] == "mean_difference"
+    assert state.report is not None and "Rows kept: temperature = 14" in state.report
