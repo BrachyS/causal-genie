@@ -79,6 +79,7 @@ def write_report(state: RunState) -> str:
     lines += evidence_section(state) + data_section(state)
     if state.failure is None or state.results or state.design is not None:
         lines += estimate_section(state)
+    lines += other_analyses_section(state)
     lines += paragraph("Comparison with published", prose.comparison)
     if prose.limitations:
         cited = [f"- {s.text}{refs(s)}" for s in prose.limitations]
@@ -220,7 +221,7 @@ def estimand_scale(state: RunState) -> str:
     return f"{computed} (framed as {framed}{reason})"
 
 
-def estimate_section(state: RunState) -> list[str]:
+def estimate_section(state: RunState, mapping: str = "run.mapping") -> list[str]:
     """The effect estimate, copied from the first tool result, never computed here; or, when
     the design rules an estimate out, the study plan that would settle the question."""
     if state.verdict == "not_causal":
@@ -237,13 +238,47 @@ def estimate_section(state: RunState) -> list[str]:
     if r.get("rows_excluded_missing"):
         lines += ["", f"{r['rows_excluded_missing']} rows with missing values were excluded."]
     lines = ["## Estimate", "", *lines, "", f"Tool result: `{result.id}`", ""]
-    if (snippet := reproduce_snippet(state, result)) is not None:
+    if (snippet := reproduce_snippet(state, result, mapping)) is not None:
         lines += ["### Reproduce this number", "", result.how or "", "", "```python", snippet]
         lines += ["```", ""]
     return lines
 
 
-def reproduce_snippet(state: RunState, result: Result) -> str | None:
+def analysis_view(state: RunState, i: int) -> RunState:
+    """The run as if its i-th other analysis were the only one, so the sections that show
+    one analysis can show it too."""
+    a = state.other_analyses[i]
+    return state.model_copy(
+        update={
+            "datasets": [a.dataset],
+            "downloads": [a.download],
+            "profile": a.profile,
+            "mapping": a.mapping,
+            "mapping_confirmed": a.mapping_confirmed,
+            "design": a.design,
+            "adjustment": a.adjustment,
+            "results": a.results,
+            "other_analyses": [],
+        }
+    )
+
+
+def other_analyses_section(state: RunState) -> list[str]:
+    """A section per second table analyzed beside the first (T14.12): where its data came
+    from, its design and its estimate, each copied from its own records."""
+    lines: list[str] = []
+    for i, a in enumerate(state.other_analyses):
+        view = analysis_view(state, i)
+        lines += [f"## Estimate from a second table: {a.dataset.title}", ""]
+        lines += [line for line in data_section(view) if not line.startswith("## ")]
+        if a.design is not None:
+            lines += [f"Design: {a.design.design} ({'; '.join(a.design.reasons)}).", ""]
+        body = estimate_section(view, mapping=f"run.other_analyses[{i}].mapping")
+        lines += [line for line in body if line != "## Estimate"]
+    return lines
+
+
+def reproduce_snippet(state: RunState, result: Result, mapping: str = "run.mapping") -> str | None:
     """Python that reruns `result` from this run's state.json and its data file, for a reader
     to check the number. Built only from the recorded call, with every value written as a
     Python literal (`repr`), so nothing a model wrote can run as code. None for results saved
@@ -277,9 +312,9 @@ def reproduce_snippet(state: RunState, result: Result) -> str | None:
             f"from causal_genie.tools.stats import {function}",
             "",
             'run = RunState.load(Path("state.json"))',
-            "assert run.mapping is not None",
+            f"assert {mapping} is not None",
             f"raw = read_table(Path({file_name!r}), {data.part!r})",
-            f"data = node_table(raw, run.mapping)[{used!r}].dropna()",
+            f"data = node_table(raw, {mapping})[{used!r}].dropna()",
             f"result = {function}(data, {call_args})",
             "print(result)",
         ]
@@ -494,7 +529,14 @@ def ledger_entries(state: RunState) -> dict[str, str]:
         entries["F-unmeasured"] = (
             f"Confounders named in the literature but not in the data: {', '.join(lacking)}"
         )
-    for r in state.results:
+    for i, a in enumerate(state.other_analyses):
+        design = a.design.design if a.design else "not labeled"
+        entries[f"F-second-{i + 1}"] = (
+            f"A second table tied with the first on the ranking rules, from another study, "
+            f"was analyzed on its own: {a.dataset.title}; design {design}. The verdict comes "
+            "from the first table; report both estimates side by side"
+        )
+    for r in [*state.results, *(r for a in state.other_analyses for r in a.results)]:
         lines = (
             backdoor_lines(r.outputs)
             if r.tool == "backdoor_effect"

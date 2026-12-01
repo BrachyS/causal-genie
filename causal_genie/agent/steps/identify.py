@@ -15,7 +15,7 @@ import re
 from collections.abc import Callable
 
 from causal_genie.agent.state import Claim, Mapping, NodeMapping, RunState
-from causal_genie.agent.steps.data import dag_nodes
+from causal_genie.agent.steps.data import dag_nodes, paper_key
 from causal_genie.llm.client import LLMClient
 from causal_genie.log import log_step
 from causal_genie.tools.derive import DATE_RULES
@@ -67,15 +67,15 @@ def definitions(state: RunState) -> dict[str, Claim]:
     """Ledger claims a cutoff may cite: a definition from the accepted table's own paper
     (read by the paper step), its quote found in the paper's text."""
     accepted = next((c for c in state.datasets if c.accepted), None)
-    study = accepted.study_id if accepted else None
+    key = paper_key(accepted) if accepted else None
     return {
         c.id: c
         for c in state.claims
         if c.kind == "definition"
         and c.status == "documented"
         and c.grounding == "quote_found"
-        and study is not None
-        and c.study_id == study
+        and key is not None
+        and c.id.startswith(f"{key}-")
     }
 
 

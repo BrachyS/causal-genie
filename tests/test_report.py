@@ -653,3 +653,45 @@ def test_an_experiment_says_its_levels_were_set_and_which_rows_were_held(estimat
     assert "the researchers set the exposure levels" in report
     assert "Data are randomized" not in report
     assert "- Rows kept: temperature = 14" in report
+
+
+def test_a_second_analysis_gets_its_own_section_and_can_be_cited(estimated_state) -> None:
+    from causal_genie.agent.state import DatasetCandidate, OtherAnalysis, TableProfile
+
+    call = {
+        "function": "causal_genie.tools.stats.rct_effect",
+        "args": {
+            "treatment": "licorice_gargle",
+            "outcome": "sore_throat",
+            "scale": "mean_difference",
+        },
+    }
+    second = estimated_state.results[0].model_copy(update={"id": "res2", "call": call})
+    table = DatasetCandidate(
+        url="https://example.org/field.csv", host="example.org", license="CC0", access="open",
+        coverage={}, score=1.0, rejected_reason=None, source="search",
+        title="Tide-pool field experiment", description="", accepted=True,
+    )  # fmt: skip
+    estimated_state.other_analyses = [
+        OtherAnalysis(
+            dataset=table,
+            download=estimated_state.downloads[0].model_copy(update={"url": table.url}),
+            profile=TableProfile(rows=39, columns=[]),
+            mapping=Mapping(nodes=[], unit=None, time=None),
+            mapping_confirmed=False,
+            design=DesignCheck(
+                design="experiment", estimable=True, key_assumption="k", estimand="ATE",
+                check="c", reasons=["levels set"],
+            ),
+            adjustment=None,
+            experiment=None,
+            results=[second],
+        )
+    ]  # fmt: skip
+
+    report = write_report(estimated_state)
+
+    assert "## Estimate from a second table: Tide-pool field experiment" in report
+    assert "Tool result: `res2`" in report and "https://example.org/field.csv" in report
+    assert "run.other_analyses[0].mapping" in report
+    assert "res2" in ledger_entries(estimated_state)

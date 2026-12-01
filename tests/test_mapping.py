@@ -350,3 +350,15 @@ def test_the_papers_experiment_sets_the_exposure_whatever_the_model_proposed(
     )  # fmt: skip
     assert source(exposure) == "treat: 0 (control) vs 1"
     assert "set by the paper's experiment" in step_logs.text
+
+
+def test_a_definition_from_the_tables_paper_by_doi_can_back_a_cutoff(make_llm, cited_state) -> None:
+    table = cited_state.datasets[0]
+    table.study_id, table.paper_doi = None, "10.1/x"
+    by_doi = DEFINITION.model_copy(update={"id": "doi-10.1/x-outcome_definition", "study_id": None})
+    cited_state.claims = [by_doi]
+    llm, _ = make_llm([answer(cut("sore_throat", ["pacu30min_throatPain"], 0, by_doi.id))])
+
+    sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
+
+    assert source(sore) == "pacu30min_throatPain > 0"

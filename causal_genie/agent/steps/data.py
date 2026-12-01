@@ -694,11 +694,46 @@ def rank_by_fit(state: RunState, llm: LLMClient) -> None:
         (c for c in scored if c.rejected_reason is not None), key=lambda c: -(c.score or 0)
     )
     top = [c for c in usable if usable and fit_key(c, state) == fit_key(usable[0], state)]
+    for c in top:
+        c.top_tie = True
     if len(top) > 1 and (chosen := pick_tied(top, state, llm)) is not None:
         usable.remove(chosen)
         usable.insert(0, chosen)
     for i, c in enumerate([*usable, *rest], 1):
         c.rank = i
+
+
+def paper_key(table: DatasetCandidate) -> str | None:
+    """What a table's paper is known by: its included study's id, else `doi-<paper DOI>`."""
+    if table.study_id is not None:
+        return table.study_id
+    return f"doi-{table.paper_doi}" if table.paper_doi else None
+
+
+def record_of(c: DatasetCandidate) -> tuple[str | None, str | None]:
+    """The study record a candidate belongs to; a table with no record is its own."""
+    return record_key(c) if c.record_title is not None else (c.url, None)
+
+
+def second_table(state: RunState, llm: LLMClient) -> DatasetCandidate | None:
+    """A table tied with the accepted one on the ranking rules but from another record, so
+    a second experiment can be analyzed beside the first (T14.12): the best-ranked such
+    record, and among its tied tables the model's pick (`pick_tied`), else list order."""
+    accepted = next(c for c in state.datasets if c.accepted)
+    others = sorted(
+        (
+            c
+            for c in state.datasets
+            if c.top_tie and c.rejected_reason is None and record_of(c) != record_of(accepted)
+        ),
+        key=lambda c: c.rank or 0,
+    )
+    if not others:
+        return None
+    sheets = [c for c in others if record_of(c) == record_of(others[0])]
+    chosen = (pick_tied(sheets, state, llm) if len(sheets) > 1 else None) or sheets[0]
+    log.info("second table: %s [%s]", chosen.url, chosen.part)
+    return chosen
 
 
 def about(c: DatasetCandidate) -> str:
@@ -752,21 +787,28 @@ def pick(
         key=lambda c: c.rank or 0,
     )
     for c in usable[:max_downloads]:
-        try:
-            d = fetcher.download(c.url, cache_dir, doi=c.doi, license=c.license, suffix=c.format)
-            table = profile(Path(d.path), c.part)
-            d = d.model_copy(update={"part": c.part, "paper_doi": c.paper_doi})
-        except (DownloadRejected, NotSingleTable, pd.errors.ParserError, httpx.HTTPError) as e:
-            log.warning("candidate rank %s failed: %s", c.rank, e)
-            c.rejected_reason = f"download failed: {e}"
-            continue
-        c.accepted = True
-        state.downloads.append(d)
-        state.profile = table
-        log.info("accepted dataset rank=%d url=%s score=%.2f", c.rank, c.url, c.score)
-        return c
+        if accept_table(state, c, fetcher, cache_dir):
+            return c
     log.info("no usable dataset among %d candidates", len(state.datasets))
     return None
+
+
+def accept_table(state: RunState, c: DatasetCandidate, fetcher: Fetcher, cache_dir: Path) -> bool:
+    """Download and profile `c`; if it is one table, mark it accepted and keep its download
+    and profile on `state`, else reject it with why."""
+    try:
+        d = fetcher.download(c.url, cache_dir, doi=c.doi, license=c.license, suffix=c.format)
+        table = profile(Path(d.path), c.part)
+        d = d.model_copy(update={"part": c.part, "paper_doi": c.paper_doi})
+    except (DownloadRejected, NotSingleTable, pd.errors.ParserError, httpx.HTTPError) as e:
+        log.warning("candidate rank %s failed: %s", c.rank, e)
+        c.rejected_reason = f"download failed: {e}"
+        return False
+    c.accepted = True
+    state.downloads.append(d)
+    state.profile = table
+    log.info("accepted dataset rank=%s url=%s score=%s", c.rank, c.url, c.score)
+    return True
 
 
 def use_table(state: RunState, path: Path) -> DatasetCandidate:

@@ -13,7 +13,7 @@ from tavily import TavilyClient
 
 from causal_genie.agent import controller
 from causal_genie.agent import state as state_module
-from causal_genie.agent.state import RunState
+from causal_genie.agent.state import DatasetCandidate, RunState
 from causal_genie.agent.steps.data import RDATASETS, RDATASETS_INDEX
 from causal_genie.llm.client import LLMClient
 from causal_genie.tools import download as dl
@@ -820,3 +820,38 @@ def test_a_set_level_experiment_compares_control_with_treatments_at_control_temp
     assert out["estimate"] == pytest.approx(expected)
     assert out["scale"] == "mean_difference"
     assert state.report is not None and "Rows kept: temperature = 14" in state.report
+
+
+SECOND = f"{RDATASETS}/csv/medicaldata/licorice_second.csv"
+
+
+def test_a_second_tied_table_is_analyzed_on_its_own_and_kept_apart(
+    make_llm, tavily, http, served, sample_state, tmp_path
+) -> None:
+    served[SECOND] = CSV
+    state = sample_state
+    state.paper_design = True
+    first = Fetcher(http)
+    primary = DatasetCandidate(
+        url=LICORICE, host="x", license="MIT", access="open", coverage={}, score=1.0,
+        rejected_reason=None, source="paper", title="first", description="", accepted=True,
+        rank=1, top_tie=True, outcome_direct=True,
+    )  # fmt: skip
+    second = primary.model_copy(
+        update={"url": SECOND, "title": "second", "accepted": False, "rank": 2,
+                "coverage": {"licorice_gargle": "treat", "sore_throat": "pacu30min_throatPain"}}
+    )  # fmt: skip
+    state.datasets = [primary, second]
+    before = list(state.results)
+    llm, _ = make_llm([MAPPED])
+
+    controller.analyze_second(
+        state, llm, Searcher(cast(TavilyClient, tavily)), first, tmp_path / "cache", ask=None
+    )
+
+    (other,) = state.other_analyses
+    assert other.dataset.url == SECOND and other.download.url == SECOND
+    assert other.mapping is not None and other.design is not None
+    assert [r.tool for r in other.results] == ["backdoor_effect"]
+    assert state.results == before and state.mapping is None  # the first analysis untouched
+    assert state.datasets[1].accepted is False

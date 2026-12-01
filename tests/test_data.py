@@ -1294,3 +1294,64 @@ def test_coverage_scoring_keeps_whether_the_outcome_column_is_direct(
     data.score([c], sample_state, llm)
 
     assert c.outcome_direct is False
+
+
+# --- Two tied experiments are both analyzed (T14.12 g) ---
+
+
+def two_records(fit_state: RunState) -> None:
+    """Three tied tables: two sheets of the reared-mussel record, one field-survey table."""
+    fit_state.datasets = [
+        fitted("reared1", ("smoking",), record_title="Reared", record_abstract=ABSTRACT_A),
+        fitted("survey", ("smoking",), record_title="Survey", record_abstract=ABSTRACT_B),
+        fitted("reared2", ("smoking",), record_title="Reared", record_abstract=ABSTRACT_A),
+    ]
+
+
+def test_the_tables_tied_at_the_top_are_marked(make_llm, fit_state) -> None:
+    two_records(fit_state)
+    fit_state.datasets.append(fitted("proxy", ("smoking",), direct=False))
+    llm, _ = make_llm([pick(1, "reared for 9 months")])
+
+    data.rank_by_fit(fit_state, llm)
+
+    assert [c.title.split()[0] for c in fit_state.datasets if c.top_tie] == [
+        "reared1", "survey", "reared2",
+    ]  # fmt: skip
+
+
+def test_the_second_table_is_the_best_tied_one_from_another_record(make_llm, fit_state) -> None:
+    two_records(fit_state)
+    llm, fake = make_llm([pick(1, "reared for 9 months")])
+    data.rank_by_fit(fit_state, llm)
+    fit_state.datasets[0].accepted = True
+
+    second = data.second_table(fit_state, llm)
+
+    assert second is not None and second.title.startswith("survey")
+    assert len(fake.requests) == 1  # its record has one tied table: no second pick
+
+
+def test_no_second_table_when_the_only_other_tied_tables_share_the_winners_record(
+    make_llm, fit_state
+) -> None:
+    two_records(fit_state)
+    fit_state.datasets.pop(1)  # drop the survey
+    llm, _ = make_llm([pick(1, "reared for 9 months")])
+    data.rank_by_fit(fit_state, llm)
+    fit_state.datasets[0].accepted = True
+
+    assert data.second_table(fit_state, llm) is None
+
+
+def test_the_model_picks_among_the_second_records_tied_sheets(make_llm, fit_state) -> None:
+    two_records(fit_state)
+    llm, fake = make_llm([pick(2, "surveyed across sites"), pick(2, "four set pCO2 levels")])
+    data.rank_by_fit(fit_state, llm)  # the survey wins the first pick
+    survey = next(c for c in fit_state.datasets if c.title.startswith("survey"))
+    survey.accepted = True
+
+    second = data.second_table(fit_state, llm)
+
+    assert second is not None and second.title.startswith("reared2")
+    assert len(fake.requests) == 2

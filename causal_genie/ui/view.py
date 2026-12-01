@@ -320,6 +320,7 @@ def citations(state: RunState) -> dict[str, Citation]:
     claims = {c.id: c for c in state.claims}
     studies = {s.id for s in state.studies}
     results = {r.id for r in state.results}
+    results |= {r.id for a in state.other_analyses for r in a.results}
     keys: dict[str, tuple[str, str]] = {}
     for ref in cited_ids(state):
         if ref in results:
@@ -428,6 +429,7 @@ def sources(state: RunState) -> list[SourceCard]:
     claims = {c.id: c for c in state.claims}
     studies = {s.id: s for s in state.studies}
     results = {r.id: r for r in state.results}
+    results |= {r.id: r for a in state.other_analyses for r in a.results}
     cards: dict[str, SourceCard] = {}
     for ref, cite in cites.items():
         if ref in results:

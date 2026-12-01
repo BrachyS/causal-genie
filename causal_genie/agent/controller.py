@@ -36,11 +36,18 @@ from causal_genie.agent.state import (
     DatasetCandidate,
     Mapping,
     NodeMapping,
+    OtherAnalysis,
     RunState,
     Study,
 )
 from causal_genie.agent.steps.dag import run_dag
-from causal_genie.agent.steps.data import TOP_N, find_data, use_table
+from causal_genie.agent.steps.data import (
+    TOP_N,
+    accept_table,
+    find_data,
+    second_table,
+    use_table,
+)
 from causal_genie.agent.steps.estimate import cluster_column, estimate_backdoor, estimate_rct
 from causal_genie.agent.steps.frame import frame
 from causal_genie.agent.steps.genie import genie_aside
@@ -175,11 +182,9 @@ def analyze(
     ask: Callable[[str], str] | None,
     data: Path | None = None,
 ) -> None:
-    """Find data (or use the user's `data`), map it to the DAG, label its design and
-    estimate if the design allows. Results land on `state`; `pick_verdict` reads them.
-    Every decision here is a rule, never a model's call."""
-    assert state.query is not None
-    exposure, outcome = state.query.exposure.name, state.query.outcome.name
+    """Find data (or use the user's `data`) and analyze it (`analyze_table`); on new runs, also
+    a second tied table from another study (`analyze_second`). Results land on `state`;
+    `pick_verdict` reads the first table's."""
     with state.timed("data"):
         if data is not None:
             accepted = use_table(state, data)
@@ -187,6 +192,66 @@ def analyze(
             accepted = find_data(state, llm, searcher, fetcher, cache_dir)
     if accepted is None:
         return
+    analyze_table(state, llm, searcher, accepted, ask)
+    if state.paper_design and data is None:
+        analyze_second(state, llm, searcher, fetcher, cache_dir, ask)
+
+
+def analyze_second(
+    state: RunState,
+    llm: LLMClient,
+    searcher: Searcher,
+    fetcher: Fetcher,
+    cache_dir: Path,
+    ask: Callable[[str], str] | None,
+) -> None:
+    """Analyze a second table tied with the accepted one but from another study record
+    (T14.12), on a copy of the run, so the first analysis and the verdict stay as they are;
+    keep what it found on `state.other_analyses`, and any new ledger claims (its paper's
+    definitions) on `state.claims`."""
+    if (second := second_table(state, llm)) is None:
+        return
+    with state.timed("second table"):
+        sub = state.model_copy(deep=True)
+        sub.downloads, sub.profile, sub.results = [], None, []
+        sub.mapping, sub.mapping_confirmed, sub.design = None, False, None
+        sub.adjustment, sub.experiment = None, None
+        for c in sub.datasets:
+            c.accepted = False
+        table = next(c for c in sub.datasets if (c.url, c.part) == (second.url, second.part))
+        if not accept_table(sub, table, fetcher, cache_dir):
+            second.rejected_reason = table.rejected_reason
+            return
+        analyze_table(sub, llm, searcher, table, ask)
+        known = {c.id for c in state.claims}
+        state.claims += [c for c in sub.claims if c.id not in known]
+        state.other_analyses.append(
+            OtherAnalysis(
+                dataset=table,
+                download=sub.downloads[-1],
+                profile=sub.profile,
+                mapping=sub.mapping,
+                mapping_confirmed=sub.mapping_confirmed,
+                design=sub.design,
+                adjustment=sub.adjustment,
+                experiment=sub.experiment,
+                results=sub.results,
+            )
+        )
+        log.info("second table %s: results %s", table.url, [r.id for r in sub.results])
+
+
+def analyze_table(
+    state: RunState,
+    llm: LLMClient,
+    searcher: Searcher,
+    accepted: DatasetCandidate,
+    ask: Callable[[str], str] | None,
+) -> None:
+    """Read the accepted table's paper, map the table to the DAG, label its design and
+    estimate if the design allows. Every decision here is a rule, never a model's call."""
+    assert state.query is not None
+    exposure, outcome = state.query.exposure.name, state.query.outcome.name
     if state.paper_design:
         with state.timed("paper"):
             read_paper_design(state, llm, searcher)

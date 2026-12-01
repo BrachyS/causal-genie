@@ -248,3 +248,19 @@ def test_paper_reads_recorded_before_experiments_still_load() -> None:
 
     assert old.experiment is None
     assert "experiment" in PaperDesign.model_json_schema()["required"]
+
+
+def test_a_table_naming_a_paper_outside_the_evidence_reads_it_by_its_doi(
+    make_llm, linked_state
+) -> None:
+    table = linked_state.datasets[0]
+    table.study_id, table.paper_doi = None, "10.1242/jeb.250787"
+    llm, _ = make_llm([defined(outcome=("any throat pain > 0", QUOTE))])
+    tavily = PaperTavily()
+
+    read_paper_design(linked_state, llm, searcher(tavily))
+
+    assert tavily.requests[0]["urls"] == ["https://doi.org/10.1242/jeb.250787"]
+    (claim,) = linked_state.claims
+    assert claim.id == "doi-10.1242/jeb.250787-outcome_definition"
+    assert claim.study_id is None and claim.status == "documented"

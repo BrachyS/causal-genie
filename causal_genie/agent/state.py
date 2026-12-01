@@ -366,6 +366,7 @@ class DatasetCandidate(Schema):
     # model said the outcome column measures the question's outcome directly (not a proxy)
     exposure_assigned: bool | None = None
     outcome_direct: bool | None = None
+    top_tie: bool = False  # tied with the winner on the T14.12 ranking rules
 
 
 class RecordJudgement(Schema):
@@ -726,6 +727,22 @@ class StepTiming(Schema):
     seconds: float | None = None  # None: the step never finished (the process was killed)
 
 
+class OtherAnalysis(Schema):
+    """A second table tied with the accepted one on the ranking rules, from another study
+    record, analyzed on its own (T14.12): its own paper read, mapping, design and estimate.
+    The verdict still comes from the first table; the report shows both."""
+
+    dataset: DatasetCandidate
+    download: Download
+    profile: TableProfile | None
+    mapping: Mapping | None
+    mapping_confirmed: bool
+    design: DesignCheck | None
+    adjustment: Adjustment | None
+    experiment: Experiment | None
+    results: list[Result]
+
+
 class RunState(Schema):
     run_id: str
     question: str
@@ -754,6 +771,7 @@ class RunState(Schema):
     # mean difference. False for runs saved before T14.12.
     paper_design: bool = False
     experiment: Experiment | None = None  # the paper's experiment, after the harness's checks
+    other_analyses: list[OtherAnalysis] = Field(default_factory=list)  # a tied second table
     profile: TableProfile | None = None  # the accepted dataset's profile
     mapping: Mapping | None = None  # column ↔ node mapping after the harness's checks
     mapping_confirmed: bool = False  # the user said yes; False when nobody was asked
