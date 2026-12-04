@@ -12,15 +12,17 @@ from typing import get_args
 from causal_genie.agent.state import Certainty, CertaintyLevel, EvidenceFlow, Study
 
 LEVELS: tuple[CertaintyLevel, ...] = get_args(CertaintyLevel)  # lowest first
+TRIAL_DESIGNS = {"RCT", "experiment"}  # treatment assigned by the researchers
 REVIEW_DESIGNS = {"meta_analysis", "systematic_review"}
 OBSERVATIONAL_DESIGNS = {"natural_experiment", "cohort", "case_control", "cross_sectional"}
 DIRECTIONS = {"+", "-", "null"}  # mixed/unclear results can't disagree with anything
 
 
 def design_tier(study: Study) -> int:
-    """Strength of a study's design: 2 randomized trial or a review pooling only trials,
-    1 observational or any other review, 0 anything else (case reports, other)."""
-    if study.design == "RCT" or (study.design in REVIEW_DESIGNS and study.pooled == "trials"):
+    """Strength of a study's design: 2 randomized trial or experiment, or a review pooling only
+    those, 1 observational or any other review, 0 anything else (case reports, other)."""
+    pools_trials = study.design in REVIEW_DESIGNS and study.pooled == "trials"
+    if study.design in TRIAL_DESIGNS or pools_trials:
         return 2
     if study.design in REVIEW_DESIGNS or study.design in OBSERVATIONAL_DESIGNS:
         return 1

@@ -200,6 +200,17 @@ def test_d1_runs_end_to_end_and_saves_the_run(run_live, framed, round_plan, tmp_
     assert (run_dir / "dag.png").read_bytes().startswith(b"\x89PNG")
 
 
+def test_data_of_a_documented_experiment_is_analyzed_as_randomized(
+    run_live, framed, round_plan
+) -> None:
+    experiment = extraction(design="experiment", quotes=DESIGN_QUOTE, data_link=LICORICE_DOCS)
+
+    state = run_live(D1, [routed(True), framed, round_plan, experiment, *D1_CALLS[1:]])
+
+    assert state.design is not None and state.design.design == "randomized"
+    assert state.results[0].tool == "rct_effect"
+
+
 def test_trial_data_without_a_documented_design_is_analyzed_as_observational(
     run_live, framed, round_plan
 ) -> None:
