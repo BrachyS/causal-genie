@@ -10,7 +10,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Literal, TypeVar
+from typing import Literal, TypeVar, get_args
 
 import openai
 import yaml
@@ -27,7 +27,7 @@ LLM_DIR = Path(__file__).parent
 PROMPTS_DIR = LLM_DIR / "prompts"
 MODELS_YAML = LLM_DIR / "models.yaml"
 
-Tier = Literal["small", "large"]
+Tier = Literal["small", "large", "review"]
 T = TypeVar("T", bound=BaseModel)
 TRANSIENT_ERRORS = (openai.APIConnectionError, openai.RateLimitError, openai.InternalServerError)
 
@@ -41,8 +41,10 @@ class ModelOutputError(ValueError):
 
 
 def load_models(path: Path = MODELS_YAML) -> dict[str, str]:
-    """Tier → Token Factory model id, from `models.yaml`."""
+    """Tier → Token Factory model id, from `models.yaml`; every tier in `Tier` must be set."""
     tiers = yaml.safe_load(path.read_text())["tiers"]
+    if missing := [tier for tier in get_args(Tier) if tier not in tiers]:
+        raise ValueError(f"{path}: no model set for tiers {missing}")
     return {tier: spec["model"] for tier, spec in tiers.items()}
 
 

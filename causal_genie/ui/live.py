@@ -106,4 +106,5 @@ def run_live(question: str, runs_dir: Path) -> RunState:
             CACHE_DIR,
             ask=None,
             genie=genie,
+            review=True,
         )

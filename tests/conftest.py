@@ -17,8 +17,10 @@ from causal_genie.agent.state import (
     CausalQuery,
     Claim,
     DagEdge,
+    Download,
     LLMCall,
     QueryGroup,
+    Result,
     Route,
     RunState,
     SearchCall,
@@ -28,6 +30,7 @@ from causal_genie.agent.state import (
 )
 from causal_genie.llm.client import PROMPTS_DIR, LLMClient
 from causal_genie.tools.metadata import EuropePMC
+from causal_genie.tools.stats import risk_difference
 
 # Synthetic CSVs with known effects and designs, built by `tests/fixtures/make_fixtures.py`.
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -150,7 +153,7 @@ def make_llm(
         fake = FakeOpenAI(outcomes)
         llm = LLMClient(
             openai=cast(OpenAI, fake),
-            models={"small": "test/small", "large": "test/large"},
+            models={"small": "test/small", "large": "test/large", "review": "test/review"},
             prompts_dir=prompts_dir,
             retry_wait_s=0,
         )
@@ -429,3 +432,31 @@ def black_friday_state() -> RunState:
         query=query,
         claims=claims,
     )
+
+
+@pytest.fixture
+def estimated_state(sample_state: RunState) -> RunState:
+    """The sample run after a risk-difference estimate on downloaded data."""
+    outputs = risk_difference(22, 117, 42, 116) | {
+        "rows_excluded_missing": 2,
+        "mapped_from": {
+            "licorice_gargle": "treat",
+            "sore_throat": "pacu30min_throatPain > 0",
+        },
+    }
+    sample_state.results = [
+        Result(id="res1", tool="rct_effect", tool_version="0.1.0", inputs_hash="h", outputs=outputs)
+    ]
+    sample_state.downloads = [
+        Download(
+            url="https://vincentarelbundock.github.io/Rdatasets/csv/medicaldata/licorice_gargle.csv",
+            path="cache/downloads/abc.csv",
+            sha256="2cc1078d",
+            bytes=11208,
+            retrieved_at="2026-11-03T16:00:00+00:00",
+            doi=None,
+            license="MIT",
+        )
+    ]
+    sample_state.verdict = "estimated"
+    return sample_state

@@ -14,6 +14,8 @@ from pathlib import Path
 
 from causal_genie.agent.certainty import design_tier, evidence_flow
 from causal_genie.agent.state import ReportDraft, Result, RunState, Sentence, Verdict
+from causal_genie.agent.steps.review import review as review_draft
+from causal_genie.agent.steps.review import sentence_ids, without
 from causal_genie.agent.verdict import (
     cited_paths,
     common_causes,
@@ -568,9 +570,13 @@ def keep_passing(draft: ReportDraft, entries: dict[str, str], free: set[float]) 
     )
 
 
-def draft_report(state: RunState, llm: LLMClient) -> ReportDraft:
+def draft_report(state: RunState, llm: LLMClient, review: bool = False) -> ReportDraft:
     """Ask the large model for the prose sections, lint them, allow one rewrite, then drop
-    whatever still fails."""
+    whatever still fails.
+
+    With `review`, a second model also flags misleading sentences (`steps/review.py`): its
+    flags join the lint problems in the one rewrite, the rewrite is reviewed again, and
+    sentences still flagged are dropped. Flags and dropped sentences are kept on `state`."""
     entries = ledger_entries(state)
     free = free_numbers(state)
     q = state.query
@@ -584,8 +590,16 @@ def draft_report(state: RunState, llm: LLMClient) -> ReportDraft:
     listing = "\n".join(f"[{i}] {text}" for i, text in entries.items())
     user = f"Question: {state.question}\n{peco}\nLedger entries:\n{listing}"
     draft = llm.complete("large", "report", user, ReportDraft)
-    if problems := lint(draft, entries, free):
-        log.info("report: lint found %d problems; asking for one rewrite", len(problems))
+    problems = lint(draft, entries, free)
+    if review:
+        state.review_flags = review_draft(state, llm, draft, entries)
+        by_id = sentence_ids(draft)
+        problems += [
+            f"{f.sentence_id} {by_id[f.sentence_id].text!r}: reviewer flagged {f.code}: {f.reason}"
+            for f in state.review_flags
+        ]
+    if problems:
+        log.info("report: %d problems; asking for one rewrite", len(problems))
         listed = "\n".join(f"- {p}" for p in problems)
         retry = (
             f"{user}\n\nYour previous draft:\n{draft.model_dump_json()}\n\n"
@@ -593,6 +607,10 @@ def draft_report(state: RunState, llm: LLMClient) -> ReportDraft:
             "sentences fixed or removed."
         )
         draft = llm.complete("large", "report", retry, ReportDraft)
+        if review:
+            draft, state.review_dropped = without(draft, review_draft(state, llm, draft, entries))
+            for text in state.review_dropped:
+                log.warning("report: dropped sentence still flagged after the rewrite: %r", text)
     if draft.comparison and not state.results:
         # The prompt asks for [] without a result of ours; models still write one and call a
         # published estimate "ours", so the harness enforces it.

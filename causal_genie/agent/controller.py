@@ -90,12 +90,14 @@ def run(
     ask: Callable[[str], str] | None,
     data: Path | None = None,
     genie: bool = False,
+    review: bool = False,
 ) -> RunState:
     """Route → frame → research → DAG → data → map → design → estimate → verdict → report,
     saving the run.
 
     `data` is the user's own table: it replaces the data search. `genie` turns on the
-    Genie's aside, still gated per run.
+    Genie's aside, still gated per run. `review` has a second model flag misleading report
+    sentences (T19); replay turns it on only if the saved run recorded a review call.
     """
     state = RunState(
         run_id=new_run_id(),
@@ -129,7 +131,7 @@ def run(
             state.verdict = pick_verdict(state)
             if state.verdict != "not_causal":
                 with state.timed("report"):
-                    state.prose = draft_report(state, llm)
+                    state.prose = draft_report(state, llm, review)
             if genie:
                 with state.timed("genie"):
                     state.genie = genie_aside(state, llm)
@@ -342,6 +344,7 @@ def main(argv: list[str] | None = None) -> None:
         if recorded.clarifications:
             ask = recorded.clarifications.__getitem__
         genie = any(c.prompt_name == "genie_gate" for c in recorded.llm_calls)
+        review = any(c.prompt_name == "review" for c in recorded.llm_calls)
 
         state = run(
             args.question,
@@ -354,6 +357,7 @@ def main(argv: list[str] | None = None) -> None:
             ask,
             args.data,
             genie,
+            review,
         )
     else:
         llm = LLMClient(make_openai(), load_models())
@@ -372,6 +376,7 @@ def main(argv: list[str] | None = None) -> None:
                 ask,
                 args.data,
                 genie,
+                review=True,
             )
     sys.stdout.write(state.report or "")
 
