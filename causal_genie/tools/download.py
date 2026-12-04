@@ -8,6 +8,7 @@ committed). Each file is recorded with its checksum so estimates trace to exact 
 import csv
 import hashlib
 import ipaddress
+import logging
 import socket
 import time
 from collections.abc import Callable, Generator
@@ -27,7 +28,10 @@ from causal_genie.tools.repositories import (
     fetch_record,
     is_dryad,
     record_api,
+    search_dryad,
 )
+
+log = logging.getLogger(__name__)
 
 # host → allowed path prefixes (PRD §5.6). GitHub is limited to the named repos.
 GITHUB_REPOS = (
@@ -65,7 +69,7 @@ MAX_REDIRECTS = 5
 PEEK_BYTES = 64 * 1024  # a header line longer than this is not a table we can use
 GITHUB_API = "https://api.github.com/repos"
 T = TypeVar("T")
-FetchKind = Literal["download", "peek", "listing", "record"]
+FetchKind = Literal["download", "peek", "listing", "record", "search"]
 
 
 class DownloadRejected(ValueError):
@@ -312,6 +316,22 @@ class Fetcher:
         files = self._live("record", api, get)
         self.calls[-1].record = files
         return files
+
+    def dryad_search(self, query: str) -> list[str]:
+        """Dryad record pages for `query`, best first, from Dryad's search or the recording.
+        Without Dryad keys there is no search (its records could not be read), and a run
+        recorded before Dryad was searched replays as finding nothing."""
+        if self.http is None:
+            if ("search", query) not in self.replay:
+                return []
+            return self._replayed("search", query).found or []
+        if self.dryad is None:
+            log.info("dryad search skipped: no DRYAD_CLIENT_ID / DRYAD_CLIENT_SECRET")
+            return []
+        http, dryad = self.http, self.dryad
+        found = self._live("search", query, lambda: search_dryad(query, http, dryad))
+        self.calls[-1].found = found
+        return found
 
     def _live(self, kind: FetchKind, url: str, fetch: Callable[[], T]) -> T:
         """Run `fetch`, recording the call; a failure is recorded, then raised."""

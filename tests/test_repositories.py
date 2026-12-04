@@ -10,6 +10,7 @@ from causal_genie.tools.repositories import (
     fetch_record,
     parse_record,
     record_api,
+    search_dryad,
 )
 
 REPOS = FIXTURES / "repositories"
@@ -333,3 +334,64 @@ def test_owid_metadata_redirect_off_the_site_is_an_error() -> None:
 
     with pytest.raises(httpx.HTTPError, match="left ourworldindata.org"):
         fetch_record(OWID_META, http, None)
+
+
+# --- Dryad search (T14.9): Dryad's own search finds records a web search misses ---
+
+DRYAD_SEARCH = (
+    "https://datadryad.org/api/v2/search?q=ocean+acidification+shellfish+growth&per_page=5"
+)
+
+
+def test_dryad_search_lists_dataset_pages_best_first_with_the_token() -> None:
+    http, seen = dryad_web({DRYAD_SEARCH: fixture("dryad_search.json")})
+
+    pages = search_dryad(
+        "ocean acidification shellfish growth", http, DryadAuth("id", "s", clock=Clock())
+    )
+
+    assert pages == [
+        "https://datadryad.org/dataset/doi:10.5061/dryad.m0cfxpp99",
+        "https://datadryad.org/dataset/doi:10.25338/B8XK8R",
+        "https://datadryad.org/dataset/doi:10.5061/dryad.4qrfj6qkj",
+    ]
+    api_calls = [r for r in seen if r.url.path != "/oauth/token"]
+    assert [str(r.url) for r in api_calls] == [DRYAD_SEARCH]
+    assert api_calls[0].headers["authorization"] == f"Bearer {TOKEN}"
+
+
+def test_dryad_pages_with_any_doi_prefix_map_to_the_dataset_api() -> None:
+    assert (
+        record_api("https://datadryad.org/dataset/doi:10.25338/B8XK8R")
+        == "https://datadryad.org/api/v2/datasets/doi%3A10.25338%2Fb8xk8r"
+    )
+
+
+def test_dryad_files_carry_the_records_primary_article_doi() -> None:
+    dataset = fixture("dryad_dataset.json") | {
+        "relatedWorks": [
+            {
+                "relationship": "software",
+                "identifierType": "DOI",
+                "identifier": "https://doi.org/10.5281/zenodo.10070155",
+            },
+            {
+                "relationship": "primary_article",
+                "identifierType": "DOI",
+                "identifier": "https://doi.org/10.1111/GCB.17048",
+            },
+        ]
+    }
+    http, _ = dryad_web({DRYAD_API: dataset})
+
+    files = fetch_record(DRYAD_API, http, DryadAuth("id", "s", clock=Clock()))
+
+    assert {f.paper_doi for f in files} == {"10.1111/gcb.17048"}
+
+
+def test_dryad_files_without_a_primary_article_have_no_paper_doi() -> None:
+    http, _ = dryad_web()
+
+    files = fetch_record(DRYAD_API, http, DryadAuth("id", "s", clock=Clock()))
+
+    assert {f.paper_doi for f in files} == {None}

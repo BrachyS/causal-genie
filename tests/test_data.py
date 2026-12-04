@@ -17,6 +17,7 @@ from tavily import TavilyClient
 from causal_genie.agent.state import DagEdge, DatasetCandidate, RunState
 from causal_genie.agent.steps import data
 from causal_genie.agent.steps.data import (
+    TOP_N,
     candidate,
     find_data,
     index_candidate,
@@ -30,6 +31,7 @@ from causal_genie.agent.steps.data import (
     use_table,
 )
 from causal_genie.tools import download as dl
+from causal_genie.tools.repositories import DryadAuth
 from causal_genie.tools.search import Searcher
 
 RD = "https://vincentarelbundock.github.io/Rdatasets"
@@ -909,3 +911,96 @@ def test_cc0_spellings_count_as_open(lic: str) -> None:
     rule_filter(c, KW)
 
     assert c.rejected_reason is None
+
+
+# --- Dryad search (T14.9) ---
+
+DRYAD_TOKEN = "https://datadryad.org/oauth/token"
+DRYAD_DATASET = "https://datadryad.org/api/v2/datasets/doi%3A10.5061%2Fdryad.4b8gthtrz"
+DRYAD_FILES = "https://datadryad.org/api/v2/versions/450332/files"
+DRYAD_QUERY = "https://datadryad.org/api/v2/search?q=licorice+gargle+sore+throat&per_page=5"
+
+
+def dryad_record(paper_doi: str | None) -> bytes:
+    """The saved Dryad dataset response, citing `paper_doi` as its primary article."""
+    body = json.loads((REPOS / "dryad_dataset.json").read_text())
+    if paper_doi:
+        link = {"relationship": "primary_article", "identifierType": "DOI"}
+        body["relatedWorks"] = [link | {"identifier": f"https://doi.org/{paper_doi}"}]
+    return json.dumps(body).encode()
+
+
+@pytest.fixture
+def dryad_served(served) -> dict[str, bytes | int]:
+    """The fake web with Dryad's token endpoint, a search hit and that record's files."""
+    hit = {"identifier": "doi:10.5061/dryad.4b8gthtrz", "title": "Herbivory"}
+    served[DRYAD_TOKEN] = json.dumps({"access_token": "t", "expires_in": 36000}).encode()
+    served[DRYAD_QUERY] = json.dumps({"_embedded": {"stash:datasets": [hit]}}).encode()
+    served[DRYAD_DATASET] = dryad_record(None)
+    served[DRYAD_FILES] = (REPOS / "dryad_files.json").read_bytes()
+    return served
+
+
+def dryad_fetcher(http) -> dl.Fetcher:
+    client, _ = http
+    return dl.Fetcher(client, dryad=DryadAuth("id", "s"))
+
+
+def test_dryad_search_hits_become_file_candidates(dryad_served, http, sample_state) -> None:
+    cands = data.dryad_candidates(sample_state, read_index(INDEX), dryad_fetcher(http))
+
+    assert len(cands) == 6  # the record's 6 data files; its README is not a table
+    c = next(c for c in cands if c.url.endswith("/files/4839169/download"))
+    assert c.source == "repository"
+    assert c.title == "Moʻorea plant herbivory damage type data: raw_location_data.csv"
+    assert (c.doi, c.paper_doi, c.study_id) == ("10.5061/dryad.4b8gthtrz", None, None)
+    assert DRYAD_QUERY in http[1]
+
+
+def test_dryad_data_of_an_included_study_is_linked_to_it(dryad_served, http, sample_state) -> None:
+    dryad_served[DRYAD_DATASET] = dryad_record("10.1213/ane.0B013E318299A650")  # s1, any case
+
+    cands = data.dryad_candidates(sample_state, read_index(INDEX), dryad_fetcher(http))
+
+    assert {(c.paper_doi, c.study_id) for c in cands} == {("10.1213/ane.0b013e318299a650", "s1")}
+
+
+def test_dryad_data_of_a_paper_not_in_the_evidence_keeps_only_its_doi(
+    dryad_served, http, sample_state
+) -> None:
+    dryad_served[DRYAD_DATASET] = dryad_record("10.1111/gcb.17048")
+
+    cands = data.dryad_candidates(sample_state, read_index(INDEX), dryad_fetcher(http))
+
+    assert {(c.paper_doi, c.study_id) for c in cands} == {("10.1111/gcb.17048", None)}
+
+
+def test_find_data_searches_dryad(
+    make_llm, fake_tavily, dryad_served, http, sample_state, tmp_path
+) -> None:
+    llm, _ = make_llm([coverage(*[FULL] * TOP_N)])
+
+    find_data(
+        sample_state, llm, Searcher(cast(TavilyClient, fake_tavily)), dryad_fetcher(http), tmp_path
+    )
+
+    assert DRYAD_QUERY in http[1]
+    assert any(c.doi == "10.5061/dryad.4b8gthtrz" for c in sample_state.datasets)
+
+
+def test_data_linked_to_an_included_study_is_shortlisted_first_and_needs_no_keyword() -> None:
+    linked = make("https://datadryad.org/api/v2/files/1/download", format=".csv", study_id="s1")
+    other = make(LICORICE)
+    rule_filter(linked, ["unrelated"])
+
+    assert linked.rejected_reason is None
+    assert shortlist([other, linked], KW, KW, read_index(INDEX))[0] is linked
+
+
+def test_pick_keeps_the_paper_doi_on_the_download(http, served, sample_state, tmp_path) -> None:
+    client, _ = http
+    sample_state.datasets = [make(LICORICE, rank=1, score=1.0, paper_doi="10.1111/gcb.17048")]
+
+    data.pick(sample_state, dl.Fetcher(client), tmp_path, max_downloads=3)
+
+    assert sample_state.downloads[0].paper_doi == "10.1111/gcb.17048"

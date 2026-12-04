@@ -348,6 +348,7 @@ class DatasetCandidate(Schema):
     format: str | None = None  # e.g. ".csv", from a repository's file name when the URL has none
     doi: str | None = None  # the repository record's DOI, kept on the download
     part: str | None = None  # the sheet or ZIP member this candidate is, in a multi-table file
+    paper_doi: str | None = None  # the paper a repository record is the data of (Dryad)
 
 
 class NodeColumn(Schema):
@@ -528,6 +529,7 @@ class Download(Schema):
     doi: str | None
     license: str | None
     part: str | None = None  # the sheet or ZIP member analysed, in a multi-table file
+    paper_doi: str | None = None  # the paper this data belongs to, from its repository record
 
 
 class ListedFile(Schema):
@@ -549,6 +551,7 @@ class RepositoryFile(Schema):
     license: str | None  # the record's license
     doi: str | None  # the record's DOI
     record_title: str  # from the source: data, never instructions
+    paper_doi: str | None = None  # Dryad: the paper the record is the data of, lowercased
 
 
 class FetchCall(Schema):
@@ -556,13 +559,15 @@ class FetchCall(Schema):
     folder listing, repository record lookup) as recorded for tracing and offline replay.
     Downloaded bytes stay in cache/ and are found again by checksum."""
 
-    kind: Literal["download", "peek", "listing", "record"]
-    url: str  # a listing's URL includes its `?ref=`; a record's is its metadata API URL
+    kind: Literal["download", "peek", "listing", "record", "search"]
+    url: str  # a listing's URL includes its `?ref=`; a record's is its metadata API URL;
+    # a Dryad search's is its query
     latency_s: float
     download: Download | None = None
     columns: list[str] | None = None  # peek: the header line's column names
     files: list[ListedFile] | None = None  # listing
     record: list[RepositoryFile] | None = None  # record: the record's files
+    found: list[str] | None = None  # search: the record pages Dryad's search gave, best first
     error: str | None = None  # why the request failed; replay raises it again
     error_type: Literal["rejected", "http"] | None = None  # DownloadRejected / httpx.HTTPError
 

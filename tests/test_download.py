@@ -527,3 +527,36 @@ def test_redirect_to_another_bucket_on_the_same_s3_host_is_rejected(
     with pytest.raises(DownloadRejected, match="allowlist"):
         download(PORTAL_FILE, http, tmp_path, doi=None, license=None, suffix=".csv")
     assert len(seen) == 1
+
+
+# --- Dryad search (T14.9) ---
+
+DRYAD_HIT = {"identifier": "doi:10.5061/dryad.m0cfxpp99", "title": "Red abalone OA"}
+
+
+def dryad_search_web(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/oauth/token":
+        return httpx.Response(200, json={"access_token": "t", "expires_in": 36000})
+    return httpx.Response(200, json={"_embedded": {"stash:datasets": [DRYAD_HIT]}})
+
+
+def test_fetcher_records_and_replays_a_dryad_search(make_http, no_dns) -> None:
+    http, _ = make_http(dryad_search_web)
+    live = dl.Fetcher(http, dryad=DryadAuth("id", "s"))
+
+    pages = live.dryad_search("ocean acidification growth")
+
+    assert pages == ["https://datadryad.org/dataset/doi:10.5061/dryad.m0cfxpp99"]
+    assert [c.kind for c in live.calls] == ["search"]
+    assert dl.Fetcher.from_replay(live.calls).dryad_search("ocean acidification growth") == pages
+
+
+def test_dryad_search_without_keys_makes_no_request(make_http) -> None:
+    http, seen = make_http(dryad_search_web)
+
+    assert dl.Fetcher(http).dryad_search("ocean acidification growth") == []
+    assert seen == []
+
+
+def test_replay_of_a_run_recorded_before_dryad_search_finds_nothing() -> None:
+    assert dl.Fetcher.from_replay([]).dryad_search("ocean acidification growth") == []

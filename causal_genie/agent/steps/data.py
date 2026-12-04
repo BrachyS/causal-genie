@@ -1,8 +1,9 @@
 """Data step (PRD §5.6, M5): find one public table that covers the question's DAG.
 
 Candidates come from included studies' data links first, then a Tavily search restricted to
-allowlisted hosts and the Rdatasets index. A rule filter (no model tokens) rejects restricted,
-multi-table, off-allowlist, non-data, oversized, closed-license and off-topic candidates; the
+allowlisted hosts, Dryad's own search (T14.9) and the Rdatasets index. A rule filter (no
+model tokens) rejects restricted, multi-table, off-allowlist, non-data, oversized,
+closed-license and off-topic candidates; the
 top 10 by keyword match (rare words weigh more) have their header line read, and the small
 model says which DAG nodes each covers. The harness computes the scores, then downloads the
 best (next on failure, at most 3). If no candidate covers both exposure and outcome, it
@@ -120,6 +121,7 @@ def find_data(
     found += search_candidates(
         searcher, f"{words(exposure)} {words(outcome)} dataset", index, fetcher
     )
+    found += dryad_candidates(state, index, fetcher)
     found += repository_candidates(index, kws)
     found += airdata_candidates(state, kws, searched)
     state.datasets = screen(
@@ -181,7 +183,8 @@ def keyword_weights(index: pd.DataFrame, kws: list[str]) -> dict[str, float]:
 def shortlist(
     passing: list[DatasetCandidate], kws: list[str], lead: list[str], index: pd.DataFrame
 ) -> list[DatasetCandidate]:
-    """Candidates in the order their headers are worth reading: paper links first, then by
+    """Candidates in the order their headers are worth reading: data of included studies
+    first (a paper's data link, or a Dryad record naming the paper), then by
     weighted hits on the `lead` keywords, then on all `kws`, then larger Rdatasets tables
     first (a tie would otherwise go by name; search results count as 0 rows)."""
     weights = keyword_weights(index, sorted({*kws, *lead}))
@@ -194,7 +197,7 @@ def shortlist(
     return sorted(
         passing,
         key=lambda c: (
-            c.source != "paper",
+            c.study_id is None,
             -weighted(c, lead),
             -weighted(c, kws),
             -rows.get(c.url, 0),
@@ -244,7 +247,7 @@ def repository_candidate(
     """A candidate for one file of a Zenodo, figshare or Dataverse record, carrying the
     record's license and DOI and the format from the file's name."""
     c = candidate(f.url, source, f"{title or f.record_title}: {f.name}", description, f.bytes)
-    c.license, c.doi, c.format = f.license, f.doi, f.format
+    c.license, c.doi, c.format, c.paper_doi = f.license, f.doi, f.format, f.paper_doi
     return c
 
 
@@ -322,6 +325,30 @@ def search_candidates(
     return found
 
 
+def dryad_candidates(
+    state: RunState, index: pd.DataFrame, fetcher: Fetcher
+) -> list[DatasetCandidate]:
+    """Data files of the records Dryad's own search finds for the exposure and outcome. A
+    record that is the data of an included study is linked to it, as a paper's data link is."""
+    assert state.query is not None
+    query = f"{words(state.query.exposure.name)} {words(state.query.outcome.name)}"
+    try:
+        pages = fetcher.dryad_search(query)
+    except httpx.HTTPError as e:
+        log.warning("dryad search failed for %r: %r", query, e)
+        return []
+    log.info("dryad search %r: %d records", query, len(pages))
+    by_doi = {s.doi.lower(): s.id for s in state.studies if s.included and s.doi}
+    found = []
+    for page in pages:
+        for c in resolve_link(page, "repository", "", "", index, fetcher):
+            if c.paper_doi in by_doi:
+                c.study_id = by_doi[c.paper_doi]
+                log.info("dryad record %s is the data of study %s", page, c.study_id)
+            found.append(c)
+    return found
+
+
 def repository_candidates(index: pd.DataFrame, kws: list[str]) -> list[DatasetCandidate]:
     """Rdatasets tables whose package, name or title contains a keyword."""
     hits = index_text(index).apply(lambda t: any(mentions(t, kw) for kw in kws))
@@ -373,7 +400,7 @@ def rule_filter(c: DatasetCandidate, kws: list[str]) -> None:
         c.rejected_reason = f"size {c.bytes} bytes over the {MAX_BYTES} cap"
     elif c.license and not any(lic in c.license.lower() for lic in OPEN_LICENSES):
         c.rejected_reason = f"license not open: {c.license}"
-    elif c.source != "paper" and keyword_hits(c, kws) == 0:
+    elif c.study_id is None and keyword_hits(c, kws) == 0:
         c.rejected_reason = f"no keyword ({', '.join(kws)}) in title or URL"
 
 
@@ -551,7 +578,7 @@ def pick(
         try:
             d = fetcher.download(c.url, cache_dir, doi=c.doi, license=c.license, suffix=c.format)
             table = profile(Path(d.path), c.part)
-            d = d.model_copy(update={"part": c.part})
+            d = d.model_copy(update={"part": c.part, "paper_doi": c.paper_doi})
         except (DownloadRejected, NotSingleTable, pd.errors.ParserError, httpx.HTTPError) as e:
             log.warning("candidate rank %s failed: %s", c.rank, e)
             c.rejected_reason = f"download failed: {e}"

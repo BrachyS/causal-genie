@@ -1,0 +1,49 @@
+{
+ "_links": {
+  "self": {
+   "href": "/api/v2/search?q=ocean+acidification+shellfish+growth&per_page=5"
+  },
+  "first": {
+   "href": "/api/v2/search?per_page=5&q=ocean+acidification+shellfish+growth"
+  },
+  "last": {
+   "href": "/api/v2/search?page=1&per_page=5&q=ocean+acidification+shellfish+growth"
+  }
+ },
+ "count": 3,
+ "total": 3,
+ "_embedded": {
+  "stash:datasets": [
+   {
+    "identifier": "doi:10.5061/dryad.m0cfxpp99",
+    "title": "Within- and transgenerational stress legacy effects of ocean acidification on red abalone (Haliotis rufescens) growth and survival",
+    "license": "https://spdx.org/licenses/CC0-1.0.html",
+    "_links": {
+     "self": {
+      "href": "/api/v2/datasets/doi%3A10.5061%2Fdryad.m0cfxpp99"
+     }
+    }
+   },
+   {
+    "identifier": "doi:10.25338/B8XK8R",
+    "title": "Evolved differences in energy metabolism and growth dictate the impacts of ocean acidification on abalone aquaculture",
+    "license": "https://spdx.org/licenses/CC0-1.0.html",
+    "_links": {
+     "self": {
+      "href": "/api/v2/datasets/doi%3A10.25338%2FB8XK8R"
+     }
+    }
+   },
+   {
+    "identifier": "doi:10.5061/dryad.4qrfj6qkj",
+    "title": "Effects of ocean acidification on the interaction between calcifying oysters (Ostrea chilensis) and bioeroding sponges (Cliona sp.)",
+    "license": "https://spdx.org/licenses/CC0-1.0.html",
+    "_links": {
+     "self": {
+      "href": "/api/v2/datasets/doi%3A10.5061%2Fdryad.4qrfj6qkj"
+     }
+    }
+   }
+  ]
+ }
+}
