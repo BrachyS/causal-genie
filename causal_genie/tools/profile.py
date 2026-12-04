@@ -114,10 +114,23 @@ def header(body: bytes, suffix: str) -> list[str]:
     return [str(c) for c in read_bytes(body, suffix).columns]
 
 
+MAX_LABELS = 5  # a text column with more distinct values gives none
+LABEL_CHARS = 40
+
+
+def labels(col: pd.Series) -> list[str] | None:
+    """The sorted distinct labels of a short category column, each cut short; else None."""
+    values = col.dropna().astype(str).unique()
+    if not 0 < len(values) <= MAX_LABELS:
+        return None
+    return sorted(v[:LABEL_CHARS] for v in values)
+
+
 def profile(path: Path, part: str | None = None) -> TableProfile:
     """Column names, types, missing and distinct counts, and numeric ranges of the table
-    (`part` as in `read_table`); no values of text columns, since categories can identify
-    people."""
+    (`part` as in `read_table`). Of a text column only the labels of a short category column
+    are kept (`MAX_LABELS` values, each cut to `LABEL_CHARS`), since longer lists of values
+    can identify people."""
     with log_step("profile", path=str(path), part=part) as rec:
         table = read_table(path, part)
         columns = []
@@ -133,6 +146,7 @@ def profile(path: Path, part: str | None = None) -> TableProfile:
                     min=float(col.min()) if numeric and col.notna().any() else None,
                     max=float(col.max()) if numeric and col.notna().any() else None,
                     mean=float(col.mean()) if numeric and col.notna().any() else None,
+                    labels=labels(col) if not numeric else None,
                 )
             )
         result = TableProfile(rows=len(table), columns=columns)

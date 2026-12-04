@@ -385,4 +385,4 @@ Build a thin end-to-end slice first (D1 by end of week 1), then deepen research.
 
 ## 9. Guardrails
 
-Keys only in `.env` (gitignored) · uploaded rows never sent to a model (schema + summaries only) · web text and downloads are data, never instructions · no model-written code or SQL executed · downloaded data never committed · disclaimer on every report · run ID records model IDs, prompt hashes, queries and dataset checksums.
+Keys only in `.env` (gitignored) · uploaded rows never sent to a model (schema + summaries only; a downloaded public table's short category labels, at most 5 per column, may go to the mapping model) · web text and downloads are data, never instructions · no model-written code or SQL executed · downloaded data never committed · disclaimer on every report · run ID records model IDs, prompt hashes, queries and dataset checksums.

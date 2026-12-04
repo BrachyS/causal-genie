@@ -362,3 +362,65 @@ def test_a_definition_from_the_tables_paper_by_doi_can_back_a_cutoff(make_llm, c
     sore = by_node(map_columns(cited_state, llm, ask=None))["sore_throat"]
 
     assert source(sore) == "pacu30min_throatPain > 0"
+
+
+# --- Text levels: labels shown, the guessed level matched to them (T14.12 gap 3) ---
+
+
+@pytest.fixture
+def labelled_state(cited_state: RunState) -> RunState:
+    assert cited_state.profile is not None
+    cited_state.profile.columns.append(
+        ColumnProfile(name="arm", dtype="object", missing=0, unique=2, min=None, max=None,
+                      mean=None, labels=["High", "Low"])
+    )  # fmt: skip
+    return cited_state
+
+
+def equals_on_arm(level: str) -> str:
+    treat = node("licorice_gargle", ["arm"], "equals") | {"level": level}
+    return answer(treat, node("sore_throat", ["pacu30min_throatPain"]))
+
+
+def test_the_model_sees_a_short_text_columns_labels(make_llm, labelled_state) -> None:
+    llm, fake = make_llm([equals_on_arm("High")])
+
+    map_columns(labelled_state, llm, ask=None)
+
+    assert (
+        "- arm (object; 0 missing; 2 distinct; values: High, Low)"
+        in fake.requests[0]["messages"][1]["content"]
+    )
+
+
+def test_labels_are_never_shown_for_the_users_own_table(make_llm, labelled_state) -> None:
+    labelled_state.datasets[0].source = "user"
+    llm, fake = make_llm([equals_on_arm("High")])
+
+    map_columns(labelled_state, llm, ask=None)
+
+    assert "values:" not in fake.requests[0]["messages"][1]["content"]
+
+
+def test_runs_saved_before_t14_12_show_no_labels(make_llm, labelled_state) -> None:
+    labelled_state.paper_design = False
+    llm, fake = make_llm([equals_on_arm("High")])
+
+    map_columns(labelled_state, llm, ask=None)
+
+    assert "values:" not in fake.requests[0]["messages"][1]["content"]
+
+
+@pytest.mark.parametrize(
+    ("guess", "level"),
+    [("high_CO2", "High"), ("high", "High"), ("LOW", "Low"), ("elevated", "elevated"),
+     ("high low", "high low")],
+)  # fmt: skip
+def test_a_guessed_level_is_matched_to_the_one_label_it_names(
+    make_llm, labelled_state, guess, level
+) -> None:
+    llm, _ = make_llm([equals_on_arm(guess)])
+
+    treat = by_node(map_columns(labelled_state, llm, ask=None))["licorice_gargle"]
+
+    assert treat.level == level  # no unique match: left as guessed, so equals finds no rows

@@ -27,7 +27,8 @@ def test_profile_gives_column_summaries_not_rows(csv_path: Path) -> None:
     assert pain.mean == pytest.approx(8 / 3)
     arm = by_name["arm"]
     assert (arm.unique, arm.min, arm.max, arm.mean) == (2, None, None, None)
-    assert "zebra" not in p.model_dump_json()  # no category values leak
+    # a 2-value category column keeps its labels (user, Dec 4); longer lists never do
+    assert arm.labels == ["okapi", "zebra"]
 
 
 def test_tsv_and_xlsx_are_read(tmp_path: Path) -> None:
@@ -160,3 +161,28 @@ def test_zip_parts_skip_files_macos_adds(tmp_path: Path) -> None:
 
     assert table_parts(path) == {None: ["plot", "co2"]}
     assert list(read_table(path).columns) == ["plot", "co2"]
+
+
+def test_a_short_text_column_keeps_its_labels_and_others_do_not(tmp_path) -> None:
+    path = tmp_path / "t.csv"
+    rows = ["High", "Low", "High", "Low", "Low", "Low", "High"]
+    long = [f"id{i}" for i in range(7)]
+    lines = ["co2,mussel,size"] + [
+        f"{c},{m},{i}" for i, (c, m) in enumerate(zip(rows, long, strict=True))
+    ]
+    path.write_text("\n".join(lines) + "\n")
+
+    by_name = {c.name: c for c in profile(path).columns}
+
+    assert by_name["co2"].labels == ["High", "Low"]
+    assert by_name["mussel"].labels is None  # 7 distinct values: could name individuals
+    assert by_name["size"].labels is None  # numeric: its range is given instead
+
+
+def test_labels_are_cut_to_a_short_length(tmp_path) -> None:
+    path = tmp_path / "t.csv"
+    path.write_text("arm\n" + "x" * 100 + "\nshort\n")
+
+    (col,) = profile(path).columns
+
+    assert col.labels is not None and max(len(label) for label in col.labels) <= 40

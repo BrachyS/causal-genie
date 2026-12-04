@@ -457,6 +457,10 @@ class ColumnProfile(Schema):
     min: float | None  # numeric columns only
     max: float | None
     mean: float | None
+    # A text column with at most 5 distinct values: those labels, each cut to 40 characters
+    # (e.g. treatment arms "High", "Low"), so a model can name a level without guessing its
+    # spelling; never more, since longer lists can identify people. None for other columns.
+    labels: list[str] | None = None
 
 
 class TableProfile(Schema):

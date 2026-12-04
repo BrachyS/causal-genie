@@ -119,6 +119,34 @@ def check_cutoffs(mapping: Mapping, state: RunState) -> Mapping:
     return mapping.model_copy(update={"nodes": checked, "refused": refused})
 
 
+def words_of(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def match_levels(mapping: Mapping, state: RunState) -> Mapping:
+    """The mapping with each `equals` level the model guessed set to the one label of its
+    column it names (e.g. "high_CO2" → "High": the label's words are all in the guess, or
+    the guess's in the label), checked against the profile's labels. With no label or
+    several matching, the guess stays, so `equals` finds no rows and the node is left out."""
+    assert state.profile is not None
+    labels = {c.name: c.labels for c in state.profile.columns if c.labels}
+    nodes = []
+    for m in mapping.nodes:
+        options = labels.get(m.columns[0]) if m.derive == "equals" and m.columns else None
+        if options is None or m.level is None or m.level in options:
+            nodes.append(m)
+            continue
+        guess = words_of(m.level)
+        found = [o for o in options if (w := words_of(o)) and (w <= guess or guess <= w)]
+        if len(found) == 1:
+            log.info("mapping: %s level %r matched to the label %r", m.node, m.level, found[0])
+            m = m.model_copy(update={"level": found[0]})
+        else:
+            log.warning("mapping: %s level %r matches %s of %s", m.node, m.level, found, options)
+        nodes.append(m)
+    return mapping.model_copy(update={"nodes": nodes})
+
+
 def experiment_exposure(mapping: Mapping, state: RunState) -> Mapping:
     """The mapping with the exposure set by the paper's experiment (control level vs its
     treatment levels), not by the model: the harness checked the levels against the paper."""
@@ -172,9 +200,13 @@ def map_columns(
     nodes = dag_nodes(state)
     accepted = next(c for c in state.datasets if c.accepted)
     guess = "\n".join(f"- {n}: {accepted.coverage.get(n) or '(none)'}" for n in nodes)
+    # Short category labels go to the model on new runs, never for the user's own table.
+    show_labels = state.paper_design and accepted.source != "user"
     columns = "\n".join(
         f"- {c.name} ({c.dtype}; {c.missing} missing; {c.unique} distinct"
-        + (f"; min {c.min:g}, max {c.max:g}, mean {c.mean:g})" if c.mean is not None else ")")
+        + (f"; min {c.min:g}, max {c.max:g}, mean {c.mean:g}" if c.mean is not None else "")
+        + (f"; values: {', '.join(c.labels)}" if show_labels and c.labels else "")
+        + ")"
         for c in state.profile.columns
     )
     user = (
@@ -196,6 +228,7 @@ def map_columns(
         mapping = check_mapping(proposed, nodes, [c.name for c in state.profile.columns])
         if state.paper_design:
             mapping = check_cutoffs(mapping, state)
+            mapping = match_levels(mapping, state)
         if state.experiment is not None:
             mapping = experiment_exposure(mapping, state)
         rec["output"] = mapping.model_dump()
