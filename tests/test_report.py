@@ -6,6 +6,8 @@ from causal_genie.agent.state import (
     DagEdge,
     DesignCheck,
     LookupCall,
+    Mapping,
+    NodeMapping,
     Query,
     ReportDraft,
     ResearchPlan,
@@ -38,7 +40,7 @@ def test_estimated_report_shows_verdict_estimate_data_and_sources(estimated_stat
     )
     assert "licorice_gargle.csv" in report and "MIT" in report and "2cc1078d" in report
     assert "https://pubmed.ncbi.nlm.nih.gov/23921656" in report
-    assert "not medical advice" in report
+    assert "not professional advice" in report
     assert "r1" in report
 
 
@@ -73,6 +75,36 @@ def test_report_without_estimate_says_so(sample_state: RunState) -> None:
 
     assert "📚 Published evidence only" in report
     assert "No estimate" in report
+
+
+def test_table_without_the_outcome_says_why_nothing_was_estimated(estimated_state) -> None:
+    """A table downloaded for its exposure column but with no outcome column (PR #33): the
+    report must say why it lists data yet has no estimate."""
+    state = estimated_state
+    state.results, state.verdict = [], "published_only"
+    state.edges = [
+        DagEdge(source="licorice_gargle", target="sore_throat", claim_ids=[], question=True)
+    ]
+    state.mapping = Mapping(
+        nodes=[
+            NodeMapping(
+                node="licorice_gargle",
+                columns=["treat"],
+                derive=None,
+                cutoff=None,
+                categorical=False,
+            ),
+            NodeMapping(
+                node="sore_throat", columns=[], derive=None, cutoff=None, categorical=False
+            ),
+        ],
+        unit=None,
+        time=None,
+    )
+
+    report = write_report(state)
+
+    assert "no column for `sore_throat`" in report
 
 
 def test_not_causal_report_offers_rewrite(sample_state: RunState) -> None:
