@@ -52,8 +52,8 @@ VERDICT_LABELS: dict[Verdict, str] = {
 }
 
 DISCLAIMER = (
-    "Causal Genie writes research summaries, not medical advice. Check with a qualified "
-    "professional before acting on them."
+    "Causal Genie writes research summaries, not professional advice. Check with a qualified "
+    "expert before acting on them."
 )
 
 
@@ -216,6 +216,21 @@ def estimand_scale(state: RunState) -> str:
     return f"{computed} (framed as {framed}{reason})"
 
 
+def why_no_estimate(state: RunState) -> list[str]:
+    """Why a run that downloaded data has no estimate, when the table lacks the outcome."""
+    edge = next((e for e in state.edges if e.question), None)
+    if edge is None or state.mapping is None:
+        return []
+    outcome = next((n for n in state.mapping.nodes if n.node == edge.target), None)
+    if outcome is None or outcome.columns:
+        return []
+    return [
+        "",
+        f"The downloaded data has no column for `{edge.target}`, so it could not be analyzed; "
+        "it is listed under Data used only as the table that was checked.",
+    ]
+
+
 def estimate_section(state: RunState) -> list[str]:
     """The effect estimate, copied from the first tool result, never computed here; or, when
     the design rules an estimate out, the study plan that would settle the question."""
@@ -224,7 +239,13 @@ def estimate_section(state: RunState) -> list[str]:
     if not state.results:
         if state.design is not None and not state.design.estimable:
             return study_plan_section(state)
-        return ["## Estimate", "", "No estimate was computed for this question.", ""]
+        return [
+            "## Estimate",
+            "",
+            "No estimate was computed for this question.",
+            *why_no_estimate(state),
+            "",
+        ]
     result = state.results[0]
     r = result.outputs
     lines = backdoor_lines(r) if result.tool == "backdoor_effect" else rct_lines(state, r)

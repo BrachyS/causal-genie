@@ -8,9 +8,13 @@ source also matches a study with the same first author and year.
 import logging
 
 from causal_genie.agent.state import Study
-from causal_genie.tools.metadata import titles_match
+from causal_genie.tools.metadata import normalize_title, titles_match
 
 log = logging.getLogger(__name__)
+
+# A full title this long names one paper even when a source misread its author or year
+# (a repository copy gave "Barton 2012" for Waldbusser et al. 2013).
+LONG_TITLE_CHARS = 60
 
 
 def dedupe(studies: list[Study]) -> list[Study]:
@@ -41,8 +45,16 @@ def same_study(a: Study, b: Study) -> bool:
     author_ok = a.first_author is None or b.first_author is None or same_author(a, b)
     if year_ok and author_ok and titles_match(a.title, b.title):
         return True
+    if same_long_title(a.title, b.title):
+        return True
     # A news story names the authors and year, rarely the paper's title.
     return (a.secondary_only or b.secondary_only) and same_author(a, b) and a.year == b.year
+
+
+def same_long_title(a: str, b: str) -> bool:
+    """The same full title, long enough that no other paper shares it."""
+    x, y = normalize_title(a), normalize_title(b)
+    return len(x) >= LONG_TITLE_CHARS and x == y
 
 
 def same_author(a: Study, b: Study) -> bool:

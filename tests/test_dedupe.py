@@ -84,3 +84,55 @@ def test_different_dois_are_different_studies(make_study) -> None:
     b = make_study(id="b", doi="10.1000/other", pmid=None, url="https://b")
 
     assert len(dedupe([a, b])) == 2
+
+
+def test_same_long_title_is_one_study_even_when_author_and_year_were_misread(make_study) -> None:
+    """A repository copy gave the wrong first author and year (seen in PR #33): a long, full
+    title still identifies the paper."""
+    title = (
+        "A developmental and energetic basis linking larval oyster shell formation "
+        "to acidification sensitivity"
+    )
+    nsf = make_study(
+        id="a",
+        doi=None,
+        pmid=None,
+        url="https://par.nsf.gov/x",
+        title=title,
+        first_author="Barton",
+        year=2012,
+    )
+    wiley = make_study(
+        id="b",
+        doi=None,
+        pmid=None,
+        url="https://wiley/x",
+        title=title,
+        first_author="Waldbusser",
+        year=2013,
+    )
+
+    assert len(dedupe([nsf, wiley])) == 1
+
+
+def test_short_shared_title_with_other_author_and_year_stays_two_studies(make_study) -> None:
+    a = make_study(
+        id="a",
+        doi=None,
+        pmid=None,
+        url="https://a",
+        title="Ocean acidification",
+        first_author="Smith",
+        year=2012,
+    )
+    b = make_study(
+        id="b",
+        doi=None,
+        pmid=None,
+        url="https://b",
+        title="Ocean acidification",
+        first_author="Jones",
+        year=2019,
+    )
+
+    assert len(dedupe([a, b])) == 2
