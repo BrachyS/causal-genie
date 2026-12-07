@@ -381,3 +381,22 @@ def test_scorecard_counts_review_flags_and_skips_runs_without_a_review(sample_st
         "codes": ["overclaims", "outcome_mismatch"],
         "dropped": 1,
     }
+
+
+def test_replay_ignores_which_commit_made_a_result() -> None:
+    """Replay checks the numbers, not provenance: a run replayed at a later commit, or from a
+    checkout with local changes, reproduces it if the outputs match."""
+    live = Result(
+        id="r",
+        tool="rct_effect",
+        tool_version="0.1.0",
+        inputs_hash="h",
+        outputs={"rd": -0.17},
+        git_sha="052ead9-dirty",
+        lock_hash="aa",
+    )
+    replayed = live.model_copy(update={"git_sha": "a5b1e2a", "lock_hash": "bb"})
+    changed = replayed.model_copy(update={"outputs": {"rd": -0.18}})
+
+    assert run_eval.same_results([replayed], [live])
+    assert not run_eval.same_results([changed], [live])

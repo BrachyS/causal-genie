@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from causal_genie.agent.controller import CACHE_DIR, RUNS_DIR, run
 from causal_genie.agent.router import normalize
-from causal_genie.agent.state import RunState
+from causal_genie.agent.state import Result, RunState
 from causal_genie.agent.steps.report import free_numbers, ledger_entries, sentence_problem
 from causal_genie.llm.client import LLMClient, load_models, make_openai
 from causal_genie.log import setup_logging
@@ -270,6 +270,18 @@ def replay(state: RunState, runs_dir: Path) -> RunState:
     )
 
 
+# Where and with which packages a result was made: changes with every commit (and is "-dirty"
+# on a checkout with local edits), so replay compares everything else.
+PROVENANCE = {"git_sha", "lock_hash"}
+
+
+def same_results(replayed: list[Result], live: list[Result]) -> bool:
+    """Whether a replay reproduced the live results: same tools, inputs and numbers."""
+    return [r.model_dump(exclude=PROVENANCE) for r in replayed] == [
+        r.model_dump(exclude=PROVENANCE) for r in live
+    ]
+
+
 def score(case: dict, path: Path | None, judge: LLMClient, replay_dir: Path) -> dict:
     """Every metric for one case; a case with no saved run scores as missing."""
     row: dict = {"case": case["id"], "expected": case["expected_verdict"], "run_id": None}
@@ -312,7 +324,8 @@ def score(case: dict, path: Path | None, judge: LLMClient, replay_dir: Path) -> 
         }
     return row | {
         "replay_verdict": replayed.verdict,
-        "replay_ok": replayed.verdict == state.verdict and replayed.results == state.results,
+        "replay_ok": replayed.verdict == state.verdict
+        and same_results(replayed.results, state.results),
         "replay_error": None,
     }
 
