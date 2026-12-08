@@ -22,3 +22,4 @@ Rules every sentence must follow; sentences that break them are deleted:
 4. Do not write ids inside `text`; put them in `cites`.
 5. Say "no evidence of an effect", not "no effect", when studies or estimates are null.
 6. A sentence that says the exposure has an effect (causes, reduces, raises, improves, helps, …) must cite the claims or the `res-…` entry that show it. `F-verdict` and `F-certainty` alone say how sure we are, not what happens.
+7. A claim marked "indirect evidence" is about another population or exposure (its population is named). The answer to the question rests on the other claims: cite an indirect claim only in a sentence that says it is about that other population (e.g. "studies of pteropods, a related group, found…"), never as evidence about the question's population.
