@@ -5,7 +5,7 @@ import pytest
 from causal_genie.agent.state import RunState
 from causal_genie.agent.steps.genie import genie_aside
 from causal_genie.agent.steps.report import VERDICT_LABELS
-from causal_genie.llm.client import load_no_thinking
+from causal_genie.llm.client import PROMPTS_DIR, load_no_thinking
 
 ASIDE = "The moon has an alibi for every busy night on the ward."
 NEXT = "Next: read the studies listed above before trusting the folklore."
@@ -71,3 +71,19 @@ def test_model_sees_question_and_verdict_but_no_numbers_from_results(
 
     user = llm.calls[0].user_content
     assert sample_state.question in user and "📚 Published evidence only" in user
+
+
+def test_climate_and_ecology_are_not_sensitive_by_themselves(
+    sample_state: RunState, make_llm
+) -> None:
+    """User decision (Nov 29): environment questions may get an aside unless about health."""
+    prompt = (PROMPTS_DIR / "genie_gate.md").read_text()
+    assert (
+        "Climate, environmental policy and ecology questions are not sensitive by themselves"
+        in prompt
+    )
+
+    sample_state.question = "Did the 2020 lockdowns lower NO2 levels in cities?"
+    sample_state.verdict = "estimated"
+    llm, _ = make_llm([judged(whimsical=False)])
+    assert genie_aside(sample_state, llm) == f"{ASIDE} {NEXT}"
