@@ -629,3 +629,26 @@ def test_data_used_names_the_study_the_data_comes_from(estimated_state) -> None:
 
     assert "data of the study https://doi.org/10.1213/ane.0b013e318299a650" in report
     assert "10.1213/ane.0b013e318299a650" in ledger_entries(estimated_state)["F-data"]
+
+
+def test_indirect_studies_are_marked_with_the_population_they_studied(sample_state) -> None:
+    """PR #33 listed pteropod and coral studies as plain evidence on shellfish: the reader
+    and the report model must see that a study is about another population."""
+    sample_state.verdict = "published_only"
+    study = sample_state.studies[0]
+    sample_state.studies[0] = study.model_copy(
+        update={"peco_match": "indirect", "population": "children having tonsillectomy"}
+    )
+
+    report = write_report(sample_state)
+    entries = ledger_entries(sample_state)
+
+    assert "indirect (children having tonsillectomy)" in report
+    assert "indirect evidence, population: children having tonsillectomy" in entries["c1"]
+
+
+def test_direct_studies_carry_no_indirect_mark(sample_state) -> None:
+    sample_state.verdict = "published_only"
+
+    assert "indirect" not in write_report(sample_state)
+    assert "indirect" not in ledger_entries(sample_state)["c1"]

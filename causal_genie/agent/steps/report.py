@@ -429,8 +429,10 @@ def evidence_section(state: RunState) -> list[str]:
     for s in included:
         effect = s.effect if s.id in verified and s.effect else "effect not verified"
         news = ", known only from secondary sources" if s.secondary_only else ""
+        indirect = f", indirect ({s.population})" if s.peco_match == "indirect" else ""
         lines.append(
-            f"- [{s.title}]({s.url}) — {s.design}, {s.year or 'year unknown'}{news}: {effect}"
+            f"- [{s.title}]({s.url}) — {s.design}, {s.year or 'year unknown'}{indirect}{news}: "
+            f"{effect}"
         )
     return [*lines, ""]
 
@@ -513,7 +515,14 @@ def ledger_entries(state: RunState) -> dict[str, str]:
             continue
         if c.kind == "study_detail":
             continue
-        entries[c.id] = f'{byline(study)}, {study.design} ({c.kind}): {c.text}. Quote: "{c.quote}"'
+        indirect = (
+            f", indirect evidence, population: {study.population}"
+            if study.peco_match == "indirect"
+            else ""
+        )
+        entries[c.id] = (
+            f'{byline(study)}, {study.design}{indirect} ({c.kind}): {c.text}. Quote: "{c.quote}"'
+        )
     return entries
 
 
